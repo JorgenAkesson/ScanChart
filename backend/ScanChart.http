@@ -1,0 +1,25 @@
+@baseUrl = http://127.0.0.1:5080
+
+### Read status
+GET {{baseUrl}}/api/browser
+
+### Open chart
+POST {{baseUrl}}/api/browser/open
+
+### Zoom in (after dismissing overlays)
+POST {{baseUrl}}/api/browser/command
+Content-Type: application/json
+
+{"command":"ZoomIn"}
+
+### Invalid command
+POST {{baseUrl}}/api/browser/command
+Content-Type: application/json
+
+{"command":"Unknown"}
+
+### Close chart
+DELETE {{baseUrl}}/api/browser
+
+### Download visible chart PNG (only when permitted to copy it)
+POST {{baseUrl}}/api/browser/snapshot
