@@ -36,6 +36,7 @@
   const raw = [[0, 0], [canvas.clientWidth, 0], [0, canvas.clientHeight], [canvas.clientWidth, canvas.clientHeight]]
     .map(pixel => map.unproject(pixel));
   if (!raw.every(valid)) return unavailable('The map returned invalid corner coordinates.');
+  const rectangle = canvas.getBoundingClientRect();
   const position = point => ({
     longitude: ((point.lng + 180) % 360 + 360) % 360 - 180,
     latitude: point.lat,
@@ -47,5 +48,11 @@
       northWest: position(raw[0]), northEast: position(raw[1]),
       southWest: position(raw[2]), southEast: position(raw[3]),
     },
+    canvas: {
+      x: rectangle.left, y: rectangle.top, width: rectangle.width, height: rectangle.height,
+      viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+    },
+    bearing: typeof map.getBearing === 'function' ? map.getBearing() : null,
+    pitch: typeof map.getPitch === 'function' ? map.getPitch() : null,
   };
 }

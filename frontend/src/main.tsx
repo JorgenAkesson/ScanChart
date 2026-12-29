@@ -82,6 +82,9 @@ function App() {
     setBusy(true); setError('');
     try {
       const response = await request('/snapshot', 'POST');
+      const coordinateStatus = response.headers.get('X-ScanChart-Coordinates');
+      if (coordinateStatus !== 'available' && coordinateStatus !== 'unavailable')
+        throw new Error('The backend did not confirm embedded metadata. Restart the updated backend and try again.');
       const blob = await response.blob();
       if (blob.type !== 'image/png' || blob.size === 0)
         throw new Error('The server did not return a PNG image.');
@@ -91,7 +94,25 @@ function App() {
       link.download = 'scanchart-map.png';
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setMessage('PNG download requested. It contains the visible chart webpage only; no analysis was performed.');
+      setMessage('PNG download requested.');
+      if (coordinateStatus !== 'available')
+        throw new Error('PNG download requested, but KAP skipped because corner coordinates could not be verified.');
+      const kapResponse = await fetch('/api/browser/kap', {
+        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: blob,
+      });
+      if (!kapResponse.ok) {
+        const problem: { detail?: string; title?: string } = await kapResponse.json();
+        throw new Error(`PNG download requested. ${problem.detail ?? problem.title ?? `KAP conversion failed (${kapResponse.status}).`}`);
+      }
+      const kap = await kapResponse.blob();
+      if (kap.size === 0) throw new Error('PNG download requested, but KAP conversion returned an empty file.');
+      const kapUrl = URL.createObjectURL(kap);
+      const kapLink = document.createElement('a');
+      kapLink.href = kapUrl;
+      kapLink.download = 'scanchart-map-TEST-ONLY-NOT-FOR-NAVIGATION.kap';
+      kapLink.click();
+      setTimeout(() => URL.revokeObjectURL(kapUrl), 1000);
+      setMessage('PNG and approximate KAP downloads requested. Allow multiple downloads if prompted. The KAP is not for navigation.');
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   }
@@ -104,9 +125,9 @@ function App() {
       <div className="actions">
         <button className="primary" disabled={busy} onClick={() => void act('/open', 'POST', undefined, 'Chart window opened. Dismiss any cookie dialog there before using the controls.')}>{status.isOpen ? 'Reconnect to chart' : 'Open chart browser'}</button>
         <button disabled={busy || !status.isOpen} onClick={() => void act('', 'DELETE', undefined, 'Chart browser closed.')}>Close browser</button>
-        <button disabled={busy || !status.isOpen} onClick={() => void savePng()}>Save PNG</button>
+        <button disabled={busy || !status.isOpen} onClick={() => void savePng()}>Save PNG + KAP</button>
       </div>
-      <p>Save PNG captures the visible chart webpage, including any overlays and on-screen attribution. Only capture charts you are permitted to copy. Wait for tiles to load and dismiss overlays first.</p>
+      <p>Save PNG + KAP hides the search, login, location and zoom controls only for capture; other overlays and attribution remain. The KAP assumes north-up, untilted Web Mercator and is approximate, test-only and not for navigation. Your browser controls download locations and may ask permission for multiple downloads. Only capture charts you are permitted to copy.</p>
       <div className="controls">
         <div><h3>Map zoom</h3><div className="zoom">
           <button aria-label="Zoom out" disabled={busy || !status.isOpen} onClick={() => command('ZoomOut')}>-</button>

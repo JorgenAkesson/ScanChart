@@ -3,4 +3,5 @@ dist/
 bin/
 obj/
 backend/data/
+backend/tools/
 *.log

@@ -5,10 +5,13 @@ import assert from 'node:assert/strict';
 
 const script = readFileSync(new URL('../../backend/BrowserCoordinates.js', import.meta.url), 'utf8');
 function inspect({ missing = false, moving = false, invalid = false, centerMismatch = false, longitudeOffset = 0, width = 800 } = {}) {
-  const canvas = { clientWidth: width, clientHeight: 600 };
+  const canvas = { clientWidth: width, clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 20, top: 30, width, height: 600 }) };
   const map = {
     getCanvas: () => canvas,
     isMoving: () => moving,
+    getBearing: () => 0,
+    getPitch: () => 0,
     getCenter: () => ({ lng: longitudeOffset + (centerMismatch ? 5 : 0), lat: 0 }),
     unproject: ([x, y]) => ({ lng: invalid ? NaN : longitudeOffset + (x / width - 0.5) * 20, lat: (0.5 - y / 600) * 10 }),
   };
@@ -16,6 +19,7 @@ function inspect({ missing = false, moving = false, invalid = false, centerMisma
   if (!missing) container.__reactFiber$test = { return: { stateNode: { map } } };
   return JSON.parse(JSON.stringify(runInNewContext(`(${script})()`, {
     document: { querySelectorAll: () => [container] },
+    window: { innerWidth: 1000, innerHeight: 800 },
   })));
 }
 test('reads actual canvas screen corners, in longitude/latitude order', () => {
@@ -25,6 +29,9 @@ test('reads actual canvas screen corners, in longitude/latitude order', () => {
     northWest: { longitude: -10, latitude: 5 }, northEast: { longitude: 10, latitude: 5 },
     southWest: { longitude: -10, latitude: -5 }, southEast: { longitude: 10, latitude: -5 },
   });
+  assert.deepEqual(result.canvas, { x: 20, y: 30, width: 800, height: 600, viewportWidth: 1000, viewportHeight: 800 });
+  assert.equal(result.bearing, 0);
+  assert.equal(result.pitch, 0);
 });
 test('clears coordinates when reference, dimensions or projection validation fail', () => {
   for (const options of [{ missing: true }, { width: 0 }, { invalid: true }, { centerMismatch: true }]) {

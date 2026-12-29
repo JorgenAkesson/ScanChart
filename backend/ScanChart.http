@@ -23,3 +23,9 @@ DELETE {{baseUrl}}/api/browser
 
 ### Download visible chart PNG (only when permitted to copy it)
 POST {{baseUrl}}/api/browser/snapshot
+
+### Convert a previously saved ScanChart PNG (test only, not for navigation)
+POST {{baseUrl}}/api/browser/kap
+Content-Type: image/png
+
+< ./scanchart-map.png

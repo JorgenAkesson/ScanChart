@@ -29,7 +29,26 @@ if ($LiveBrowser) {
         for ($i = 0; $i -lt $signature.Count; $i++) {
             if ($snapshot.Content[$i] -ne $signature[$i]) { throw 'Invalid PNG signature.' }
         }
-        Write-Output 'PASS: Screenshot returns a PNG image.'
+        $metadata = $null
+        $offset = 8
+        while ($offset -le $snapshot.Content.Length - 12) {
+            $bytes = $snapshot.Content
+            $length = [uint32]$bytes[$offset]*16777216 + [uint32]$bytes[$offset+1]*65536 +
+                [uint32]$bytes[$offset+2]*256 + [uint32]$bytes[$offset+3]
+            if ($length -gt $bytes.Length - $offset - 12) { throw 'Truncated PNG chunk.' }
+            $type = [System.Text.Encoding]::ASCII.GetString($bytes, $offset + 4, 4)
+            if ($type -eq 'iTXt') {
+                $text = [System.Text.Encoding]::UTF8.GetString($bytes, $offset + 8, $length)
+                $prefix = "ScanChart`0`0`0`0`0"
+                if ($text.StartsWith($prefix)) { $metadata = $text.Substring($prefix.Length) | ConvertFrom-Json }
+            }
+            $offset += $length + 12
+        }
+        if (!$metadata -or $metadata.schemaVersion -ne 1 -or !$metadata.capturedAt -or
+            $metadata.coordinates.status -ne 'available' -or !$metadata.coordinates.corners.northWest) {
+            throw 'Snapshot lacks verified embedded corner metadata.'
+        }
+        Write-Output 'PASS: Screenshot PNG contains capture time and verified corner coordinates.'
         $after = Invoke-RestMethod "$BaseUrl/api/browser/command" -Method Post -ContentType 'application/json' -Body '{"command":"ZoomIn"}'
         Start-Sleep -Seconds 2
         $after = Invoke-RestMethod "$BaseUrl/api/browser"

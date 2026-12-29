@@ -10,6 +10,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 builder.Services.AddSingleton<BrowserController>();
 builder.Services.AddSingleton<IBrowserController>(services => services.GetRequiredService<BrowserController>());
 builder.Services.AddHostedService(services => services.GetRequiredService<BrowserController>());
+builder.Services.AddSingleton<KapConverter>();
 var app = builder.Build();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
@@ -41,10 +42,20 @@ app.MapDelete("/api/browser", async (IBrowserController browser, CancellationTok
     await browser.CloseAsync(ct);
     return TypedResults.NoContent();
 }).WithSummary("Close only the browser owned by ScanChart.");
-app.MapPost("/api/browser/snapshot", async (IBrowserController browser, CancellationToken ct) =>
-    TypedResults.File(await browser.CaptureAsync(ct), "image/png", $"scanchart-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.png"))
+app.MapPost("/api/browser/snapshot", async (IBrowserController browser, HttpContext context, CancellationToken ct) =>
+{
+    var snapshot = await browser.CaptureAsync(ct);
+    context.Response.Headers["X-ScanChart-Coordinates"] = snapshot.CoordinateStatus;
+    return TypedResults.File(snapshot.Image, "image/png", $"scanchart-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.png");
+})
     .WithSummary("Download a PNG of the visible chart webpage, including on-screen controls and attribution.")
-    .WithDescription("Capture only chart content you are permitted to copy. This performs no analysis or extraction.")
+    .WithDescription("Embeds ScanChart JSON in a PNG iTXt chunk, including capture time and verified corners or an explicit unavailable reason. No chart-content analysis is performed.")
     .ProducesProblem(StatusCodes.Status409Conflict)
     .ProducesProblem(StatusCodes.Status502BadGateway);
+app.MapPost("/api/browser/kap", async (HttpContext context, KapConverter converter, CancellationToken ct) =>
+{
+    var kap = await converter.ConvertAsync(context.Request.Body, ct);
+    return TypedResults.File(kap, "application/octet-stream", "scanchart-map-TEST-ONLY-NOT-FOR-NAVIGATION.kap");
+}).WithSummary("Convert a ScanChart PNG into an approximate, test-only KAP.")
+  .WithDescription("Assumes north-up, untilted Web Mercator; not suitable for navigation.");
 app.Run();
