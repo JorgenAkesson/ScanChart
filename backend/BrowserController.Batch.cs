@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -22,63 +23,81 @@ public sealed partial class BrowserController
         try
         {
             if (!IsOpen || page is null) throw new BrowserControlException("Open the chart browser first.", 409);
-            var initial = await WaitForSettledAsync(ct);
-            var area = MercatorBounds.FromCoordinates(initial.Coordinates);
-            await EnsureMapInteractiveAsync();
-            await report(new("working", "Moving to the upper-left corner.", 0), ct);
-            var upperLeft = new MercatorBounds(area.West, area.North, area.West, area.North);
-            await MoveToCellAsync(upperLeft, initial.Coordinates.Zoom!.Value, initial.Coordinates.Canvas!, ct, centerOnCell: true);
-            await report(new("working", "Selecting the nearest available scale.", 0), ct);
-            var selected = await SelectScaleAsync(scaleMeters, await WaitForSettledAsync(ct), ct);
-            var frame = MercatorBounds.FromCoordinates(selected.Coordinates);
-            var selectedZoom = selected.Coordinates.Zoom!.Value;
-            var canvas = selected.Coordinates.Canvas!;
-            var grid = new CaptureGrid(area, frame);
-            var total = grid.Count.ToString(CultureInfo.InvariantCulture);
-            var directory = CreateBatchDirectory();
-            await report(new("working", $"Selected scale: {selected.Scale}. Saving {total} images.",
-                0, total, directory, selected.Scale), ct);
-
-            for (long index = 0; index < grid.Count; index++)
+            await using var guard = await BatchRequestGuard.StartAsync(page);
+            using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct, guard.Token);
+            var batchToken = batchCancellation.Token;
+            var throttle = new BatchMoveThrottle();
+            try
             {
-                var cell = grid.Cell(index);
-                await report(new("working", $"Moving to area {index + 1} of {total}.", index, total, directory, selected.Scale), ct);
-                await MoveToCellAsync(cell, selectedZoom, canvas, ct);
-                var snapshot = await CaptureCoreAsync(ct);
-                if (snapshot.CoordinateStatus != "available")
-                    throw new BrowserControlException("The map moved or changed while an image was captured.", 409);
-                using var metadata = JsonDocument.Parse(PngMetadata.ReadScanChart(snapshot.Image));
-                var captured = metadata.RootElement.GetProperty("coordinates")
-                    .Deserialize<ViewportCoordinatesResponse>(JsonSerializerOptions.Web)
-                    ?? throw new JsonException("Capture coordinates are missing.");
-                if (captured.TilesLoaded != true || captured.Zoom is null ||
-                    Math.Abs(captured.Zoom.Value - selectedZoom) > 0.00001 ||
-                    captured.Canvas != canvas || !MercatorBounds.FromCoordinates(captured).Contains(cell))
-                    throw new BrowserControlException("A capture did not fully cover its assigned area or the map changed; remaining files were not saved.", 409);
-                await using var png = new MemoryStream(snapshot.Image, writable: false);
-                var kap = await converter.ConvertAsync(png, ct);
-                if (!KapConverter.ReadReferenceBounds(kap.Image, captured).Contains(cell))
-                    throw new BrowserControlException("The generated KAP reference points do not fully cover the assigned area; remaining files were not saved.", 409);
-                var path = Path.Combine(directory, $"{kap.FileStem}_{(index + 1).ToString("D3", CultureInfo.InvariantCulture)}.kap");
-                var created = false;
-                try
-                {
-                    await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                    created = true;
-                    await file.WriteAsync(kap.Image, ct);
-                    await file.FlushAsync(ct);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
-                {
-                    if (created) File.Delete(path);
-                    throw;
-                }
-                await report(new("working", $"Saved {index + 1} of {total}.", index + 1, total, directory, selected.Scale), ct);
+                await CaptureBatchCoreAsync(scaleMeters, converter, report, throttle, batchToken);
+                batchToken.ThrowIfCancellationRequested();
             }
-            await report(new("completed", "The selected area was covered. Files are approximate and not for navigation.",
-                grid.Count, total, directory, selected.Scale), ct);
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && guard.StatusCode is not null)
+            {
+                throw new BrowserControlException($"C-MAP returned HTTP {guard.StatusCode}. Automatic capture stopped; existing files remain. Resolve the access issue before starting again.", 409);
+            }
         }
         finally { gate.Release(); }
+    }
+
+    private async Task CaptureBatchCoreAsync(double scaleMeters, KapConverter converter,
+        Func<BatchCaptureProgress, CancellationToken, Task> report, BatchMoveThrottle throttle, CancellationToken ct)
+    {
+        var initial = await WaitForSettledAsync(ct);
+        var area = MercatorBounds.FromCoordinates(initial.Coordinates);
+        await EnsureMapInteractiveAsync();
+        await report(new("working", "Moving to the upper-left corner.", 0), ct);
+        var upperLeft = new MercatorBounds(area.West, area.North, area.West, area.North);
+        await MoveToCellAsync(upperLeft, initial.Coordinates.Zoom!.Value, initial.Coordinates.Canvas!, throttle, ct, centerOnCell: true);
+        await report(new("working", "Selecting the nearest available scale.", 0), ct);
+        var selected = await SelectScaleAsync(scaleMeters, await WaitForSettledAsync(ct), throttle, ct);
+        var frame = MercatorBounds.FromCoordinates(selected.Coordinates);
+        var selectedZoom = selected.Coordinates.Zoom!.Value;
+        var canvas = selected.Coordinates.Canvas!;
+        var grid = new CaptureGrid(area, frame);
+        var total = grid.Count.ToString(CultureInfo.InvariantCulture);
+        var directory = CreateBatchDirectory();
+        await report(new("working", $"Selected scale: {selected.Scale}. Saving {total} images.",
+            0, total, directory, selected.Scale), ct);
+
+        for (long index = 0; index < grid.Count; index++)
+        {
+            var cell = grid.Cell(index);
+            await report(new("working", $"Moving to area {index + 1} of {total}.", index, total, directory, selected.Scale), ct);
+            await MoveToCellAsync(cell, selectedZoom, canvas, throttle, ct);
+            var snapshot = await CaptureCoreAsync(ct);
+            if (snapshot.CoordinateStatus != "available")
+                throw new BrowserControlException("The map moved or changed while an image was captured.", 409);
+            using var metadata = JsonDocument.Parse(PngMetadata.ReadScanChart(snapshot.Image));
+            var captured = metadata.RootElement.GetProperty("coordinates")
+                .Deserialize<ViewportCoordinatesResponse>(JsonSerializerOptions.Web)
+                ?? throw new JsonException("Capture coordinates are missing.");
+            if (captured.TilesLoaded != true || captured.Zoom is null ||
+                Math.Abs(captured.Zoom.Value - selectedZoom) > 0.00001 ||
+                captured.Canvas != canvas || !MercatorBounds.FromCoordinates(captured).Contains(cell))
+                throw new BrowserControlException("A capture did not fully cover its assigned area or the map changed; remaining files were not saved.", 409);
+            await using var png = new MemoryStream(snapshot.Image, writable: false);
+            var kap = await converter.ConvertAsync(png, ct);
+            if (!KapConverter.ReadReferenceBounds(kap.Image, captured).Contains(cell))
+                throw new BrowserControlException("The generated KAP reference points do not fully cover the assigned area; remaining files were not saved.", 409);
+            var path = Path.Combine(directory, $"{kap.FileStem}_{(index + 1).ToString("D3", CultureInfo.InvariantCulture)}.kap");
+            var created = false;
+            try
+            {
+                await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                created = true;
+                await file.WriteAsync(kap.Image, ct);
+                await file.FlushAsync(ct);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                if (created) File.Delete(path);
+                throw;
+            }
+            await report(new("working", $"Saved {index + 1} of {total}.", index + 1, total, directory, selected.Scale), ct);
+        }
+        await report(new("completed", "The selected area was covered. Files are approximate and not for navigation.",
+            grid.Count, total, directory, selected.Scale), ct);
     }
 
     private async Task<BrowserStatusResponse> WaitForSettledAsync(CancellationToken ct)
@@ -128,7 +147,7 @@ public sealed partial class BrowserController
         return value * (match.Groups[2].Value.Equals("km", StringComparison.OrdinalIgnoreCase) ? 1000 : 1);
     }
 
-    private async Task<BrowserStatusResponse> SelectScaleAsync(double target, BrowserStatusResponse initial, CancellationToken ct)
+    private async Task<BrowserStatusResponse> SelectScaleAsync(double target, BrowserStatusResponse initial, BatchMoveThrottle throttle, CancellationToken ct)
     {
         var current = initial;
         var currentScale = ScaleInMeters(current.Scale);
@@ -139,7 +158,9 @@ public sealed partial class BrowserController
             var previous = current;
             var previousScale = currentScale;
             await EnsureMapInteractiveAsync();
+            await throttle.WaitAsync(ct);
             await page!.Mouse.WheelAsync(0, direction * 120);
+            throttle.MarkMoveCompleted();
             await Task.Delay(350, ct);
             current = await WaitForSettledAsync(ct);
             currentScale = ScaleInMeters(current.Scale);
@@ -151,7 +172,9 @@ public sealed partial class BrowserController
             for (var retry = 0; retry < 12; retry++)
             {
                 await EnsureMapInteractiveAsync();
+                await throttle.WaitAsync(ct);
                 await page!.Mouse.WheelAsync(0, -direction * 60);
+                throttle.MarkMoveCompleted();
                 await Task.Delay(350, ct);
                 current = await WaitForSettledAsync(ct);
                 if (ScaleInMeters(current.Scale) == previousScale) return current;
@@ -161,7 +184,7 @@ public sealed partial class BrowserController
         throw new BrowserControlException("Could not reach the requested chart scale within the zoom limit.", 409);
     }
 
-    private async Task MoveToCellAsync(MercatorBounds cell, double zoom, MapCanvasResponse canvas, CancellationToken ct,
+    private async Task MoveToCellAsync(MercatorBounds cell, double zoom, MapCanvasResponse canvas, BatchMoveThrottle throttle, CancellationToken ct,
         bool centerOnCell = false)
     {
         var previousDistance = double.PositiveInfinity;
@@ -194,10 +217,133 @@ public sealed partial class BrowserController
             var x = (float)(canvas.X + canvas.Width * (moveX ? (dx > 0 ? 0.1 : 0.9) : 0.5));
             var y = (float)(canvas.Y + canvas.Height * (moveX ? 0.5 : (dy > 0 ? 0.1 : 0.9)));
             await EnsureMapInteractiveAsync(x, y);
+            await throttle.WaitAsync(ct);
             await page!.Mouse.DownAsync();
             try { await page.Mouse.MoveAsync(x + (float)dx, y + (float)dy, new() { Steps = 12 }); }
-            finally { await page.Mouse.UpAsync(); }
+            finally
+            {
+                await page.Mouse.UpAsync();
+                throttle.MarkMoveCompleted();
+            }
             await Task.Delay(350, ct);
+        }
+    }
+
+    private sealed class BatchMoveThrottle
+    {
+        private long? lastMove;
+
+        public async Task WaitAsync(CancellationToken ct)
+        {
+            if (lastMove is long previous)
+            {
+                var remaining = TimeSpan.FromSeconds(5) - Stopwatch.GetElapsedTime(previous);
+                if (remaining > TimeSpan.Zero) await Task.Delay(remaining, ct);
+            }
+            ct.ThrowIfCancellationRequested();
+        }
+
+        public void MarkMoveCompleted() => lastMove = Stopwatch.GetTimestamp();
+    }
+
+    private sealed class BatchRequestGuard : IAsyncDisposable
+    {
+        private readonly ICDPSession session;
+        private readonly CancellationTokenSource rejected = new();
+        private readonly HashSet<string> requests = [];
+        private readonly Dictionary<string, int> earlyStatuses = [];
+        private readonly object sync = new();
+        private int statusCode;
+        private bool disposed;
+
+        private BatchRequestGuard(ICDPSession session)
+        {
+            this.session = session;
+            session.AnyEvent += OnEvent;
+        }
+
+        public CancellationToken Token => rejected.Token;
+        public int? StatusCode
+        {
+            get
+            {
+                var value = Volatile.Read(ref statusCode);
+                return value == 0 ? null : value;
+            }
+        }
+
+        public static async Task<BatchRequestGuard> StartAsync(IPage page)
+        {
+            var session = await page.Context.NewCDPSessionAsync(page);
+            var guard = new BatchRequestGuard(session);
+            try
+            {
+                await session.SendAsync("Network.enable");
+                return guard;
+            }
+            catch
+            {
+                await guard.DisposeAsync();
+                throw;
+            }
+        }
+
+        private void OnEvent(object? sender, CDPEvent e)
+        {
+            if (e.Params is not JsonElement data ||
+                !data.TryGetProperty("requestId", out var requestIdElement) ||
+                requestIdElement.GetString() is not string requestId) return;
+
+            lock (sync)
+            {
+                if (disposed) return;
+                var rejection = 0;
+                if (e.Method == "Network.requestWillBeSent" &&
+                    data.TryGetProperty("request", out var request) &&
+                    request.TryGetProperty("url", out var urlElement) &&
+                    Uri.TryCreate(urlElement.GetString(), UriKind.Absolute, out var url))
+                {
+                    requests.Remove(requestId);
+                    var hasEarlyStatus = earlyStatuses.Remove(requestId, out var earlyStatus);
+                    if (url.Host.Equals("c-map.com", StringComparison.OrdinalIgnoreCase) ||
+                        url.Host.EndsWith(".c-map.com", StringComparison.OrdinalIgnoreCase))
+                    {
+                        requests.Add(requestId);
+                        if (hasEarlyStatus) rejection = earlyStatus;
+                    }
+                }
+                else if (e.Method == "Network.responseReceivedExtraInfo" &&
+                    data.TryGetProperty("statusCode", out var statusElement) &&
+                    statusElement.TryGetInt32(out var status))
+                {
+                    // CORS failures can expose the status only here, before or after requestWillBeSent.
+                    if (status is 401 or 403 or 429 or 451)
+                    {
+                        if (requests.Contains(requestId)) rejection = status;
+                        else earlyStatuses[requestId] = status;
+                    }
+                    requests.Remove(requestId);
+                }
+                else if (e.Method == "Network.responseReceived" &&
+                    data.TryGetProperty("response", out var response) &&
+                    response.TryGetProperty("status", out var responseStatus) &&
+                    responseStatus.TryGetInt32(out var statusOnResponse) &&
+                    statusOnResponse is 401 or 403 or 429 or 451 &&
+                    requests.Contains(requestId))
+                {
+                    rejection = statusOnResponse;
+                }
+                if (rejection != 0 && Interlocked.CompareExchange(ref statusCode, rejection, 0) == 0)
+                    rejected.Cancel();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            session.AnyEvent -= OnEvent;
+            lock (sync) { disposed = true; }
+            try { await session.DetachAsync(); }
+            finally { rejected.Dispose(); }
         }
     }
 

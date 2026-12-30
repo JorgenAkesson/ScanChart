@@ -83,6 +83,10 @@ retain their usual higher precision. Stop capture stops further work; completed 
 it during the run. The app checks reported map movement, tile readiness, corner positions and
 coverage for each image, including the generated KAP reference points, but cannot independently verify every rendered chart detail or promise
 positional accuracy. These KAPs are **test-only and not for navigation**.
+Automatic capture waits at least five seconds between map movements. If C-MAP returns HTTP 401,
+403, 429 or 451 during the capture, it stops and reports the response; previously saved files remain.
+Resolve the access issue before manually starting another capture. This does not stop requests made
+by the chart itself or guarantee that C-MAP will not restrict access.
 Capture requests are serialized with navigation commands. PNG bytes are streamed to your
 browser. During KAP conversion, temporary PNG and KAP files are written on the backend
 machine and deleted afterward; they are not sent to an external AI service.

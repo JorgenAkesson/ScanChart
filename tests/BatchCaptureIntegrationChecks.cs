@@ -47,14 +47,16 @@ await page.SetContentAsync("""
         unproject: ([px, py]) => toPosition(x + (px - 640) * unit(), y - (py - 400) * unit()),
       };
       container.__reactFiber$test = { stateNode: { map }, return: null };
+      window.gestureTimes = [];
       canvas.addEventListener('wheel', event => {
         event.preventDefault();
+        window.gestureTimes.push(performance.now());
         window.firstZoomCenter ??= [x, y];
         zoom += event.deltaY < 0 ? 1 : -1;
         const metres = 1000 * Math.pow(2, 10 - zoom);
         document.querySelector('.mapboxgl-ctrl-scale').textContent = metres >= 1000 ? `${metres / 1000}km` : `${metres}m`;
       }, { passive: false });
-      canvas.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY]; });
+      canvas.addEventListener('mousedown', e => { window.gestureTimes.push(performance.now()); drag = [e.clientX, e.clientY]; });
       window.addEventListener('mousemove', e => {
         if (!drag) return;
         x -= (e.clientX - drag[0]) * unit(); y += (e.clientY - drag[1]) * unit();
@@ -71,7 +73,92 @@ var converter = new KapConverter(environment, NullLogger<KapConverter>.Instance)
 var directories = new HashSet<string>();
 try
 {
-    if (args.Contains("--beyond-hundred"))
+    if (args.Contains("--safeguards-only"))
+    {
+        var throttleType = typeof(BrowserController).GetNestedType("BatchMoveThrottle", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Batch move throttle missing.");
+        var throttle = Activator.CreateInstance(throttleType, nonPublic: true)
+            ?? throw new InvalidOperationException("Could not create batch move throttle.");
+        var wait = throttleType.GetMethod("WaitAsync")
+            ?? throw new InvalidOperationException("Batch move throttle wait missing.");
+        var mark = throttleType.GetMethod("MarkMoveCompleted")
+            ?? throw new InvalidOperationException("Batch move completion missing.");
+        Task Wait(CancellationToken token) => (Task)(wait.Invoke(throttle, [token])
+            ?? throw new InvalidOperationException("Throttle did not return a task."));
+        await Wait(CancellationToken.None);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        mark.Invoke(throttle, null);
+        await Wait(CancellationToken.None);
+        Check(timer.Elapsed >= TimeSpan.FromSeconds(5), "Automated moves must be at least five seconds apart.");
+        mark.Invoke(throttle, null);
+        using (var cancellation = new CancellationTokenSource(100))
+        {
+            try { await Wait(cancellation.Token); throw new InvalidOperationException("Throttle ignored cancellation."); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
+
+        foreach (var extraInfoFirst in new[] { false, true })
+        {
+            var guardType = typeof(BrowserController).GetNestedType("BatchRequestGuard", BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Batch request guard missing.");
+            var cdp = await page.Context.NewCDPSessionAsync(page);
+            var guard = Activator.CreateInstance(guardType, BindingFlags.Instance | BindingFlags.NonPublic,
+                binder: null, args: [cdp], culture: null)
+                ?? throw new InvalidOperationException("Could not create batch request guard.");
+            try
+            {
+                var onEvent = guardType.GetMethod("OnEvent", BindingFlags.Instance | BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException("Batch request event handler missing.");
+                var token = (CancellationToken)(guardType.GetProperty("Token")!.GetValue(guard)
+                    ?? throw new InvalidOperationException("Batch request guard token missing."));
+                void Send(string method, string json)
+                {
+                    using var document = System.Text.Json.JsonDocument.Parse(json);
+                    onEvent.Invoke(guard, [null, new CDPEvent { Method = method, Params = document.RootElement.Clone() }]);
+                }
+                Send("Network.requestWillBeSent", """{"requestId":"other","request":{"url":"https://example.org/tile"}}""");
+                Send("Network.responseReceivedExtraInfo", """{"requestId":"other","statusCode":451}""");
+                Check(!token.IsCancellationRequested, "Unrelated domains must not stop capture.");
+                if (extraInfoFirst)
+                    Send("Network.responseReceivedExtraInfo", """{"requestId":"tile","statusCode":451}""");
+                Send("Network.requestWillBeSent", """{"requestId":"tile","request":{"url":"https://tiles.c-map.com/test.png"}}""");
+                if (!extraInfoFirst)
+                    Send("Network.responseReceivedExtraInfo", """{"requestId":"tile","statusCode":451}""");
+                Check(token.IsCancellationRequested, "CORS-hidden rejection must stop capture in either event order.");
+            }
+            finally { await ((IAsyncDisposable)guard).DisposeAsync(); }
+        }
+
+        foreach (var statusCode in new[] { 401, 403, 429, 451 })
+        {
+            await page.RouteAsync("https://tiles.c-map.com/**", route =>
+                route.FulfillAsync(new() { Status = statusCode, Body = "Rejected" }));
+            try
+            {
+                await controller.CaptureBatchAsync(1000, converter, async (item, _) =>
+                {
+                    if (item.Message == "Moving to the upper-left corner.")
+                        await page.EvaluateAsync("fetch('https://tiles.c-map.com/test.png').catch(() => {})");
+                }, CancellationToken.None);
+                throw new InvalidOperationException($"HTTP {statusCode} did not stop capture.");
+            }
+            catch (BrowserControlException ex) when (ex.Message.Contains($"HTTP {statusCode}")) { }
+            finally { await page.UnrouteAllAsync(); }
+        }
+        Console.WriteLine("PASS: Five-second move delay, cancellation and C-MAP rejection handling.");
+    }
+    else if (args.Contains("--one-capture"))
+    {
+        var result = await Run(1000);
+        Check(result[^1].State == "completed" && result[^1].Saved == 4 && result[^1].Total == "4",
+            "Same-scale capture must retain overlap for KAP references.");
+        var times = await page.EvaluateAsync<double[]>("window.gestureTimes");
+        Check(times.Length >= 2, "The capture must perform multiple map movements.");
+        for (var index = 1; index < times.Length; index++)
+            Check(times[index] - times[index - 1] >= 5000, "Map movements must be at least five seconds apart.");
+        Console.WriteLine("PASS: Completed capture with at least five seconds between map movements.");
+    }
+    else if (args.Contains("--beyond-hundred"))
     {
         using var cancellation = new CancellationTokenSource();
         var progress = new List<BatchCaptureProgress>();
