@@ -1,3 +1,5 @@
+Jörgen
+
 Terminal 1 — backend:
 cd C:\Dev\ScanChart
 dotnet run --no-build --project .\backend\ScanChart.Api.csproj --urls http://127.0.0.1:5080
