@@ -1,7 +1,7 @@
 # ScanChart browser controller
 
 React frontend and .NET 11 / C# backend controlling a separate, visible Playwright
-Microsoft Edge window. Zoom uses normal mouse-wheel gestures; pan uses normal map drags.
+Google Chrome window. Zoom uses normal mouse-wheel gestures; pan uses normal map drags.
 No C-MAP web API, iframe manipulation, browser-security disabling or data extraction.
 **Save PNG** downloads a screenshot only when you are permitted to copy the chart.
 The previous digitizer, calibration, candidate detector and GeoJSON endpoints were removed.
@@ -9,7 +9,7 @@ Existing saved data files are left untouched.
 
 ## Setup
 
-Requires .NET SDK 11, Node.js 24, npm, PowerShell 7 and installed Microsoft Edge.
+Requires .NET SDK 11, Node.js 24, npm, PowerShell 7 and installed Google Chrome.
 
 ```powershell
 cd C:\Dev\ScanChart
@@ -20,7 +20,7 @@ npm install
 ```
 
 The explicit NuGet source avoids a missing inherited local package source on this machine.
-Playwright uses installed Edge (`msedge` channel); no separate browser download is needed.
+Playwright uses installed Chrome (`chrome` channel); no separate browser download is needed.
 
 For KAP conversion on Windows, put `imgkap.exe` and `FreeImage.dll` from the
 [imgkap 1.16.2 Windows x64 release](https://github.com/nohal/imgkap/releases/tag/v1.16.2)
@@ -28,6 +28,9 @@ in `backend\tools\imgkap`. The converter also requires the Microsoft Visual C++ 
 x64 runtime; install the official redistributable or place its signed `VCOMP120.DLL`
 beside the converter. These third-party files are not included in the repository.
 PNG saving still works if the converter is unavailable.
+If imgkap reports that it cannot process an image palette, conversion retries with
+its reduced-color option and, if necessary, a 64-color RGB image. This last fallback
+can reduce visual detail. Other converter errors remain explicit failures.
 
 ## Run
 
@@ -48,8 +51,8 @@ npm run dev -- --strictPort
 Open http://127.0.0.1:5173 and click **Open chart browser**.
 Dismiss any cookie/sign-in dialogs in the separate chart window yourself.
 Then use **+ / -**, **North / South / East / West**, or interact directly with the map.
-**Save PNG + KAP** downloads the webpage viewport as `scanchart-map.png`. The "Where to?"
-and "Search by coordinates" panel, login, location and zoom controls are hidden only for the
+**Save PNG + KAP** downloads the webpage viewport. The "Where to?"
+and "Search by coordinates" panel, login, location, zoom and scale controls are hidden only for the
 capture and reappear immediately afterward. Other overlays and attribution remain. If a
 required control cannot be identified, capture fails rather than silently including it.
 It is not a full-area map export and performs
@@ -57,6 +60,10 @@ no OCR, object detection or analysis. Wait for chart tiles to load and dismiss d
 It also requests a separate approximate KAP download from the same capture. Allow multiple
 downloads if your browser asks. The browser chooses the download locations and may prompt
 separately or rename files on collisions, so the app cannot guarantee the same folder.
+When coordinates are available, both filenames use the northwest and southeast screen-corner
+latitude and longitude in signed decimal degrees to two decimal places, for example
+`NW_57.05_12.25_SE_57.02_12.30.kap`.
+When PNG coordinates are unavailable, its name remains `scanchart-map.png` and KAP is skipped.
 The KAP assumes north-up, untilted Web Mercator and is **test-only, not for navigation**.
 It retains webpage overlays and uses reduced colors. Projection differences and the
 experimental coordinate source can produce position errors. KAP conversion is skipped with
@@ -68,9 +75,11 @@ zooms toward the requested scale-bar distance in metres, then captures overlappi
 a time and saves KAPs in a new `Downloads\ScanChart\<run>` folder. The nearest available scale at
 the upper-left corner is used and reported; the scale label may vary across the area at the same zoom. The GUI
 defaults to 1000 m. Even at the current scale, overlap can require multiple files to retain
-coverage after KAP reference points are rounded. At most three files are written; if more are needed, the app reports
-incomplete coverage. Names are unique within each run and existing files are not overwritten.
-Cancel stops further work; completed files remain. Keep the chart open and do not move or resize
+coverage after KAP reference points are rounded. There is no file-count limit; large areas can
+take a long time and use substantial disk space. Each name contains the screenshot's northwest and
+southeast coordinates as above, followed by a capture sequence number so rounded names remain unique.
+Existing files are not overwritten. The two-decimal names are approximate; the KAP reference points
+retain their usual higher precision. Stop capture stops further work; completed files remain. Keep the chart open and do not move or resize
 it during the run. The app checks reported map movement, tile readiness, corner positions and
 coverage for each image, including the generated KAP reference points, but cannot independently verify every rendered chart detail or promise
 positional accuracy. These KAPs are **test-only and not for navigation**.
@@ -130,7 +139,7 @@ Respect C-MAP terms. Not for navigation.
   KAP, subject to the calibration checks above.
 - `GET /api/browser/batch`: check whether automatic capture is available.
 - `POST /api/browser/batch`: capture the current viewport at a requested scale-bar distance,
-  stream progress as newline-delimited JSON and automatically save up to three test-only KAPs.
+  stream progress as newline-delimited JSON and save test-only KAPs until coverage or cancellation.
 - `GET /openapi/v1.json`: API metadata.
 
 Example requests are in `backend/ScanChart.http`.
@@ -141,6 +150,7 @@ dotnet run .\tests\PngMetadataChecks.cs --property RestoreSources=https://api.nu
 dotnet run .\tests\SearchPanelCaptureChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 dotnet run .\tests\BatchCaptureChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 dotnet run .\tests\BatchCaptureIntegrationChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
+dotnet run .\tests\KapConverterRetryChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 node --test .\backend\tests\kap-conversion.mjs
 cd .\frontend
 npm run build
@@ -149,7 +159,8 @@ npm test
 
 The KAP integration test requires the backend and converter to be running/installed. The batch
 integration test uses a synthetic chart and briefly creates and removes its own test files in
-the Downloads\ScanChart folder; it does not contact C-MAP.
+the Downloads\ScanChart folder; it does not contact C-MAP. The palette-retry test uses the
+Windows .NET Framework 4 compiler to build a temporary converter fixture.
 With the backend running, from the root:
 
 ```powershell

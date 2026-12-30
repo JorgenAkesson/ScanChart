@@ -11,3 +11,6 @@ Then open http://127.0.0.1:5173/.
 Click Open chart browser. Dismiss cookies in the separate window.
 Use + / - for actual map zoom and North / South / East / West to pan.
 Use Close browser to close the controlled chart window.
+
+Start-Process pwsh -ArgumentList '-NoExit -Command "cd C:\Dev\ScanChart; dotnet run --no-build --project .\backend\ScanChart.Api.csproj --urls http://127.0.0.1:5080"'
+Start-Process pwsh -ArgumentList '-NoExit -Command "cd C:\Dev\ScanChart\frontend; npm run dev -- --strictPort"'

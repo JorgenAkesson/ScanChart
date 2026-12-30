@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,7 +11,7 @@ using ScanChart;
 
 AppContext.SetSwitch("System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault", true);
 using var playwright = await Playwright.CreateAsync();
-await using var browser = await playwright.Chromium.LaunchAsync(new() { Channel = "msedge", Headless = true });
+await using var browser = await playwright.Chromium.LaunchAsync(new() { Channel = "chrome", Headless = true });
 var page = await browser.NewPageAsync(new() { ViewportSize = new() { Width = 1280, Height = 800 } });
 await page.SetContentAsync("""
     <style>
@@ -32,7 +33,13 @@ await page.SetContentAsync("""
       gradient.addColorStop(0, '#001188'); gradient.addColorStop(1, '#ffee88');
       context.fillStyle = gradient; context.fillRect(0, 0, 1280, 800);
       let x = 0.2, y = 1.2, zoom = 10, drag = null;
-      const unit = () => 0.00001 * Math.pow(2, 10 - zoom);
+      let unitFactor = 1;
+      const unit = () => 0.00001 * unitFactor * Math.pow(2, 10 - zoom);
+      window.useTinyArea = () => {
+        x = 11.11 * Math.PI / 180;
+        y = Math.log(Math.tan(Math.PI / 4 + 55.55 * Math.PI / 360));
+        unitFactor = 0.005;
+      };
       const toPosition = (xx, yy) => ({ lng: xx * 180 / Math.PI, lat: (2 * Math.atan(Math.exp(yy)) - Math.PI / 2) * 180 / Math.PI });
       const map = {
         getCanvas: () => canvas, getCenter: () => toPosition(x, y), isMoving: () => false,
@@ -64,43 +71,61 @@ var converter = new KapConverter(environment, NullLogger<KapConverter>.Instance)
 var directories = new HashSet<string>();
 try
 {
-    if (args.Contains("--limit-only"))
+    if (args.Contains("--beyond-hundred"))
     {
-        var partial = await Run(62.5);
-        var result = partial[^1];
-        Check(result.State == "partial" && result.Saved == 3 && result.Total == "289",
-            "A capture exceeding the limit must report exactly three saved and incomplete coverage.");
-        for (var index = 1; index <= 3; index++)
-            Check(File.Exists(Path.Combine(result.Directory!, $"TEST-ONLY-NOT-FOR-NAVIGATION-{index:D3}.kap")),
-                $"Missing file {index}.");
-        Check(!File.Exists(Path.Combine(result.Directory!, "TEST-ONLY-NOT-FOR-NAVIGATION-004.kap")),
-            "The fourth file must not be written.");
+        using var cancellation = new CancellationTokenSource();
+        var progress = new List<BatchCaptureProgress>();
+        try
+        {
+            await controller.CaptureBatchAsync(62.5, converter, (item, _) =>
+            {
+                progress.Add(item);
+                if (item.Directory is not null) directories.Add(item.Directory);
+                if (item.Saved == 101) cancellation.Cancel();
+                return Task.CompletedTask;
+            }, cancellation.Token);
+            throw new InvalidOperationException("Cancellation did not stop capture.");
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        var result = progress.Last(item => item.Directory is not null);
+        Check(result.Saved == 101 && result.Total == "289",
+            "A capture must continue past 100 and stop when cancelled.");
+        for (var index = 1; index <= 101; index++) _ = FileFor(result.Directory!, index);
+        Check(Directory.GetFiles(result.Directory!, "*_102.kap").Length == 0,
+            "Cancellation must stop before writing the 102nd file.");
         var zoomCenter = await page.EvaluateAsync<double[]>("window.firstZoomCenter");
         Check(Math.Abs(zoomCenter[0] - (0.2 - 640 * 0.00001)) <= 1280 * 0.00001 * 0.02 &&
             Math.Abs(zoomCenter[1] - (1.2 + 400 * 0.00001)) <= 800 * 0.00001 * 0.02,
             "Zooming must begin near the original upper-left corner.");
-        Console.WriteLine("PASS: Zoom starts at the upper-left; a 289-cell capture saves three KAPs and reports partial coverage.");
+        Console.WriteLine("PASS: Zoom starts at the upper-left; capture continues past 100 and cancellation stops it.");
     }
     else
     {
     var same = await Run(800);
-    Check(same[^1].State == "partial" && same[^1].Saved == 3 && same[^1].Total == "4", "Same-scale capture must retain overlap and report partial coverage.");
+    Check(same[^1].State == "completed" && same[^1].Saved == 4 && same[^1].Total == "4", "Same-scale capture must retain overlap for KAP references.");
     Check(same[^1].Scale == "1km", "The closer previous scale must be restored and reported.");
     var originalArea = MercatorBounds.FromCoordinates((await controller.GetStatusAsync(CancellationToken.None)).Coordinates);
     var detailed = await Run(600);
-    Check(detailed[^1].State == "partial" && detailed[^1].Saved == 3 && detailed[^1].Total == "9", "More detailed capture must save the first three of nine cells.");
+    Check(detailed[^1].State == "completed" && detailed[^1].Saved == 9 && detailed[^1].Total == "9", "More detailed capture must cover all nine cells.");
     Check(detailed[^1].Scale == "500m", "The nearest available scale must be reported.");
     var frame = MercatorBounds.FromCoordinates((await controller.GetStatusAsync(CancellationToken.None)).Coordinates);
     var grid = new CaptureGrid(originalArea, frame);
-    for (var index = 0; index < 3; index++)
+    for (var index = 0; index < 9; index++)
     {
-        var path = Path.Combine(detailed[^1].Directory!, $"TEST-ONLY-NOT-FOR-NAVIGATION-{index + 1:D3}.kap");
+        var path = FileFor(detailed[^1].Directory!, index + 1);
         var header = System.Text.Encoding.ASCII.GetString(await File.ReadAllBytesAsync(path)).Split('\x1a')[0];
         var refs = header.Split('\n').Where(line => line.StartsWith("REF/")).ToArray();
         Check(refs.Length >= 4 && header.Contains("TEST ONLY - NOT FOR NAVIGATION"), "KAP must contain reference points and warning.");
         var nw = refs[0].Trim().Split(',');
         var se = refs[2].Trim().Split(',');
         double Num(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+        var match = Regex.Match(Path.GetFileName(path),
+            @"^NW_(-?\d+\.\d{2})_(-?\d+\.\d{2})_SE_(-?\d+\.\d{2})_(-?\d+\.\d{2})_\d{3,}\.kap$");
+        Check(match.Success && Math.Abs(Num(match.Groups[1].Value) - Num(nw[3])) <= 0.005001 &&
+            Math.Abs(Num(match.Groups[2].Value) - Num(nw[4])) <= 0.005001 &&
+            Math.Abs(Num(match.Groups[3].Value) - Num(se[3])) <= 0.005001 &&
+            Math.Abs(Num(match.Groups[4].Value) - Num(se[4])) <= 0.005001,
+            $"KAP {index + 1} filename must contain its rounded northwest and southeast coordinates.");
         double X(double lon) => lon * Math.PI / 180;
         double Y(double lat) => Math.Log(Math.Tan(Math.PI / 4 + lat * Math.PI / 360));
         var bounds = new MercatorBounds(X(Num(nw[4])), Y(Num(se[3])), X(Num(se[4])), Y(Num(nw[3])));
@@ -122,20 +147,23 @@ try
     catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
     var first = cancelled.Last(item => item.Directory is not null);
     Check(first.Saved == 1 && first.Total == "9", "Cancellation must retain the first completed file and report incomplete coverage.");
-    Check(File.Exists(Path.Combine(first.Directory!, "TEST-ONLY-NOT-FOR-NAVIGATION-001.kap")) &&
-        !File.Exists(Path.Combine(first.Directory!, "TEST-ONLY-NOT-FOR-NAVIGATION-002.kap")), "Cancellation must not save later files.");
-    Console.WriteLine("PASS: Synthetic chart coverage, distinct KAP files and cancellation.");
+    _ = FileFor(first.Directory!, 1);
+    Check(Directory.GetFiles(first.Directory!, "*_002.kap").Length == 0, "Cancellation must not save later files.");
+    await page.EvaluateAsync("useTinyArea()");
+    var tiny = await Run(250);
+    Check(tiny[^1].State == "completed" && tiny[^1].Saved == 4, "Tiny viewport must be covered.");
+    var names = Enumerable.Range(1, 4).Select(index => Path.GetFileNameWithoutExtension(FileFor(tiny[^1].Directory!, index))).ToArray();
+    Check(names.Select(name => name[..name.LastIndexOf('_')]).Distinct().Count() == 1 &&
+        names.Distinct().Count() == 4, "Matching rounded coordinates must still produce distinct filenames.");
+    Console.WriteLine("PASS: Coverage, coordinate filenames, rounded-name collisions and cancellation.");
     }
 }
 finally
 {
     foreach (var directory in directories)
     {
-        for (var index = 1; index <= 3; index++)
-        {
-            var file = Path.Combine(directory, $"TEST-ONLY-NOT-FOR-NAVIGATION-{index:D3}.kap");
-            if (File.Exists(file)) File.Delete(file);
-        }
+        foreach (var file in Directory.EnumerateFiles(directory, "NW_*_SE_*_*.kap"))
+            File.Delete(file);
         Directory.Delete(directory);
     }
 }
@@ -143,6 +171,13 @@ finally
 void SetField(string name, object value) =>
     (typeof(BrowserController).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
         ?? throw new InvalidOperationException($"Missing controller field {name}.")).SetValue(controller, value);
+
+string FileFor(string directory, int index)
+{
+    var files = Directory.GetFiles(directory, $"*_{index:D3}.kap");
+    Check(files.Length == 1, $"Expected exactly one file for capture {index}.");
+    return files[0];
+}
 
 async Task<List<BatchCaptureProgress>> Run(double scale)
 {

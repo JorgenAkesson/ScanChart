@@ -30,7 +30,7 @@ public sealed record ViewportCoordinatesResponse(
 public sealed record MapCanvasResponse(double X, double Y, double Width, double Height, double ViewportWidth, double ViewportHeight);
 
 /// <summary>A PNG screenshot with embedded metadata and its coordinate availability.</summary>
-public sealed record ChartSnapshot(byte[] Image, string CoordinateStatus);
+public sealed record ChartSnapshot(byte[] Image, string CoordinateStatus, string? FileStem);
 
 /// <summary>Owned-window status, visible scale and experimental canvas-corner coordinates.</summary>
 public sealed record BrowserStatusResponse(bool IsOpen, string? Scale, ViewportCoordinatesResponse Coordinates);
@@ -56,10 +56,12 @@ public sealed partial class BrowserController(ILogger<BrowserController> logger)
     public const string LoginControlSelector = "[class*=\"styles__LoginWidget-\"]";
     public const string LocateControlSelector = "[class*=\"styles__WidgetsWrapper-\"] > button";
     public const string ZoomControlSelector = "[class*=\"styles__ZoomControlWrapper-\"]";
+    public const string ScaleControlSelector = ".mapboxgl-ctrl-scale";
     public const string ScreenshotStyle = SearchPanelScreenshotStyle +
         LoginControlSelector + ", " + LoginControlSelector + " *, " +
         LocateControlSelector + ", " + LocateControlSelector + " *, " +
-        ZoomControlSelector + ", " + ZoomControlSelector + " * { visibility: hidden !important; }";
+        ZoomControlSelector + ", " + ZoomControlSelector + " *, " +
+        ScaleControlSelector + ", " + ScaleControlSelector + " * { visibility: hidden !important; }";
     private static readonly string CoordinateScript = ReadCoordinateScript();
     private readonly SemaphoreSlim gate = new(1, 1);
     private IPlaywright? playwright;
@@ -82,7 +84,7 @@ public sealed partial class BrowserController(ILogger<BrowserController> logger)
             if (IsOpen) return await StatusAsync();
             await CloseOwnedBrowserAsync();
             playwright = await Playwright.CreateAsync();
-            browser = await playwright.Chromium.LaunchAsync(new() { Channel = "msedge", Headless = false });
+            browser = await playwright.Chromium.LaunchAsync(new() { Channel = "chrome", Headless = false });
             page = await browser.NewPageAsync(new() { ViewportSize = new() { Width = 1280, Height = 800 } });
             page.SetDefaultTimeout(5000);
             await page.GotoAsync(ChartUrl, new() { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 45000 });
@@ -91,7 +93,7 @@ public sealed partial class BrowserController(ILogger<BrowserController> logger)
         catch (Exception exception) when (exception is PlaywrightException or TimeoutException)
         {
             await CloseOwnedBrowserAsync();
-            throw new BrowserControlException("Could not open C-MAP. Check internet access and that Microsoft Edge is installed.", 502);
+            throw new BrowserControlException("Could not open C-MAP. Check internet access and that Google Chrome is installed.", 502);
         }
         finally { gate.Release(); }
     }
@@ -201,7 +203,7 @@ public sealed partial class BrowserController(ILogger<BrowserController> logger)
             coordinates,
             warning = "Not for navigation. Undocumented coordinate source. Corner positions describe the chart canvas, not page controls. This PNG is not a certified georeferenced chart."
         }, JsonSerializerOptions.Web);
-        return new(PngMetadata.Embed(image, json), coordinates.Status);
+        return new(PngMetadata.Embed(image, json), coordinates.Status, ChartFileNames.FromCoordinates(coordinates));
     }
 
     public async Task CloseAsync(CancellationToken ct)

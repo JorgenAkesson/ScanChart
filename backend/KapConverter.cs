@@ -7,12 +7,14 @@ using System.Text.Json;
 
 namespace ScanChart;
 
+public sealed record KapConversion(byte[] Image, string FileStem);
+
 public sealed class KapConverter(IWebHostEnvironment environment, ILogger<KapConverter> logger)
 {
     private const int MaxImageBytes = 20 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = JsonSerializerOptions.Web;
 
-    public async Task<byte[]> ConvertAsync(Stream input, CancellationToken ct)
+    public async Task<KapConversion> ConvertAsync(Stream input, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
         var chunk = new byte[81920];
@@ -39,6 +41,8 @@ public sealed class KapConverter(IWebHostEnvironment environment, ILogger<KapCon
             throw new BrowserControlException("The PNG has invalid or missing ScanChart capture metadata.", 400);
         }
         Validate(png, coordinates);
+        var fileStem = ChartFileNames.FromCoordinates(coordinates)
+            ?? throw new BrowserControlException("KAP skipped: verified corner coordinates are required for its filename.", 409);
         var converter = Path.Combine(environment.ContentRootPath, "tools", "imgkap", "imgkap.exe");
         if (!File.Exists(converter))
             throw new BrowserControlException("KAP converter is not installed. See the ScanChart setup instructions.", 503);
@@ -50,43 +54,72 @@ public sealed class KapConverter(IWebHostEnvironment environment, ILogger<KapCon
             var source = Path.Combine(directory, "capture.png");
             var output = Path.Combine(directory, "TEST-ONLY-NOT-FOR-NAVIGATION.kap");
             await File.WriteAllBytesAsync(source, png, ct);
-            var start = new ProcessStartInfo(converter) { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true };
-            foreach (var argument in new[] {
-                "-w", "-n", "-t", "TEST ONLY - NOT FOR NAVIGATION", "-u", captureDate.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
-                source, Number(coordinates.Corners!.NorthWest.Latitude), Number(coordinates.Corners.NorthWest.Longitude),
-                Number(coordinates.Corners.SouthEast.Latitude), Number(coordinates.Corners.SouthEast.Longitude), output })
-                start.ArgumentList.Add(argument);
-            Process process;
-            try { process = Process.Start(start) ?? throw new Win32Exception("The KAP converter could not start."); }
-            catch (Win32Exception ex)
+            var result = await RunConverterAsync(converter, source, output, coordinates, captureDate, false, ct);
+            if (result.ExitCode != 0 && result.Error.Contains("Can't process the palette, reduce it before using imgkap.", StringComparison.Ordinal))
             {
-                logger.LogWarning(ex, "KAP converter could not start.");
-                throw new BrowserControlException("Could not start the KAP converter. Check its installation.", 503);
+                logger.LogWarning("KAP converter could not process the palette; retrying with color reduction.");
+                if (File.Exists(output)) File.Delete(output);
+                result = await RunConverterAsync(converter, source, output, coordinates, captureDate, true, ct);
             }
-            using var ownedProcess = process;
-            var stdout = process.StandardOutput.ReadToEndAsync(ct);
-            var stderr = process.StandardError.ReadToEndAsync(ct);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
-            try { await process.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException)
+            if (result.ExitCode != 0 && result.Error.Contains("Can't process the palette, reduce it before using imgkap.", StringComparison.Ordinal))
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
+                logger.LogWarning("KAP converter color reduction failed; retrying with a 64-color RGB image.");
+                var reduced = Path.Combine(directory, "reduced.png");
                 ct.ThrowIfCancellationRequested();
-                throw new BrowserControlException("KAP conversion timed out.", 504);
+                try { ReducedColorImage.Create(source, reduced, Path.Combine(Path.GetDirectoryName(converter)!, "FreeImage.dll")); }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or InvalidOperationException)
+                {
+                    logger.LogWarning(ex, "Could not prepare the reduced-color image.");
+                    throw new BrowserControlException("KAP conversion failed while preparing a reduced-color image; check the backend log.", 502);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (File.Exists(output)) File.Delete(output);
+                result = await RunConverterAsync(converter, reduced, output, coordinates, captureDate, false, ct);
             }
-            await Task.WhenAll(stdout, stderr);
-            if (process.ExitCode != 0 || !File.Exists(output))
+            if (result.ExitCode != 0 || !File.Exists(output))
             {
-                logger.LogWarning("KAP converter failed with exit code {ExitCode}: {Error}", process.ExitCode, stderr.Result);
+                logger.LogWarning("KAP converter failed with exit code {ExitCode}: {Error}", result.ExitCode, result.Error);
                 throw new BrowserControlException("KAP conversion failed; check the backend log.", 502);
             }
             var kap = await File.ReadAllBytesAsync(output, ct);
             if (kap.Length == 0) throw new BrowserControlException("KAP converter returned an empty file.", 502);
-            return kap;
+            return new(kap, fileStem);
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private async Task<(int ExitCode, string Error)> RunConverterAsync(string converter, string source, string output,
+        ViewportCoordinatesResponse coordinates, DateTimeOffset captureDate, bool reduceColors, CancellationToken ct)
+    {
+        var start = new ProcessStartInfo(converter) { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true };
+        if (reduceColors) start.ArgumentList.Add("-c");
+        foreach (var argument in new[] {
+            "-w", "-n", "-t", "TEST ONLY - NOT FOR NAVIGATION", "-u", captureDate.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
+            source, Number(coordinates.Corners!.NorthWest.Latitude), Number(coordinates.Corners.NorthWest.Longitude),
+            Number(coordinates.Corners.SouthEast.Latitude), Number(coordinates.Corners.SouthEast.Longitude), output })
+            start.ArgumentList.Add(argument);
+        Process process;
+        try { process = Process.Start(start) ?? throw new Win32Exception("The KAP converter could not start."); }
+        catch (Win32Exception ex)
+        {
+            logger.LogWarning(ex, "KAP converter could not start.");
+            throw new BrowserControlException("Could not start the KAP converter. Check its installation.", 503);
+        }
+        using var ownedProcess = process;
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(CancellationToken.None);
+            ct.ThrowIfCancellationRequested();
+            throw new BrowserControlException("KAP conversion timed out.", 504);
+        }
+        await Task.WhenAll(stdout, stderr);
+        return (process.ExitCode, await stderr);
     }
 
     private static string Number(double value) => value.ToString("R", CultureInfo.InvariantCulture);

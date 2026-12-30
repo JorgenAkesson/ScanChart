@@ -11,12 +11,10 @@ public sealed record BatchCaptureRequest(double ScaleMeters);
 
 /// <summary>Progress or an explicit failure for a batch capture.</summary>
 public sealed record BatchCaptureProgress(
-    string State, string Message, int Saved, string? Total = null, string? Directory = null, string? Scale = null);
+    string State, string Message, long Saved, string? Total = null, string? Directory = null, string? Scale = null);
 
 public sealed partial class BrowserController
 {
-    private const int BatchLimit = 3;
-
     public async Task CaptureBatchAsync(double scaleMeters, KapConverter converter,
         Func<BatchCaptureProgress, CancellationToken, Task> report, CancellationToken ct)
     {
@@ -36,13 +34,12 @@ public sealed partial class BrowserController
             var selectedZoom = selected.Coordinates.Zoom!.Value;
             var canvas = selected.Coordinates.Canvas!;
             var grid = new CaptureGrid(area, frame);
-            var count = (int)Math.Min(grid.Count, BatchLimit);
             var total = grid.Count.ToString(CultureInfo.InvariantCulture);
             var directory = CreateBatchDirectory();
-            await report(new("working", $"Selected scale: {selected.Scale}. Saving up to {count} of {total} images.",
+            await report(new("working", $"Selected scale: {selected.Scale}. Saving {total} images.",
                 0, total, directory, selected.Scale), ct);
 
-            for (var index = 0; index < count; index++)
+            for (long index = 0; index < grid.Count; index++)
             {
                 var cell = grid.Cell(index);
                 await report(new("working", $"Moving to area {index + 1} of {total}.", index, total, directory, selected.Scale), ct);
@@ -60,15 +57,15 @@ public sealed partial class BrowserController
                     throw new BrowserControlException("A capture did not fully cover its assigned area or the map changed; remaining files were not saved.", 409);
                 await using var png = new MemoryStream(snapshot.Image, writable: false);
                 var kap = await converter.ConvertAsync(png, ct);
-                if (!KapConverter.ReadReferenceBounds(kap, captured).Contains(cell))
+                if (!KapConverter.ReadReferenceBounds(kap.Image, captured).Contains(cell))
                     throw new BrowserControlException("The generated KAP reference points do not fully cover the assigned area; remaining files were not saved.", 409);
-                var path = Path.Combine(directory, $"TEST-ONLY-NOT-FOR-NAVIGATION-{index + 1:D3}.kap");
+                var path = Path.Combine(directory, $"{kap.FileStem}_{(index + 1).ToString("D3", CultureInfo.InvariantCulture)}.kap");
                 var created = false;
                 try
                 {
                     await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
                     created = true;
-                    await file.WriteAsync(kap, ct);
+                    await file.WriteAsync(kap.Image, ct);
                     await file.FlushAsync(ct);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
@@ -78,11 +75,8 @@ public sealed partial class BrowserController
                 }
                 await report(new("working", $"Saved {index + 1} of {total}.", index + 1, total, directory, selected.Scale), ct);
             }
-            var complete = grid.Count <= BatchLimit;
-            await report(new(complete ? "completed" : "partial",
-                complete ? "The selected area was covered. Files are approximate and not for navigation."
-                    : "Stopped at the three-file limit; the selected area is not fully covered.",
-                count, total, directory, selected.Scale), ct);
+            await report(new("completed", "The selected area was covered. Files are approximate and not for navigation.",
+                grid.Count, total, directory, selected.Scale), ct);
         }
         finally { gate.Release(); }
     }

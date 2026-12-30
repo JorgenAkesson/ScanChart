@@ -20,7 +20,7 @@ Check(cells[2].East == cells[3].East, "Alternate rows must reverse direction.");
 var single = new CaptureGrid(area, area);
 Check(single.Count == 4, "An unchanged viewport must retain overlap for rounded KAP reference points.");
 var large = new CaptureGrid(area, new MercatorBounds(0, 0, 0.1, 0.1));
-Check(large.Count > 3, "A detailed capture must report more than the three-file limit.");
+Check(large.Count > 100, "A detailed capture must plan more than 100 files.");
 try { _ = new CaptureGrid(area, new MercatorBounds(0, 0, 0, 1)); throw new InvalidOperationException("Zero-sized frame accepted."); }
 catch (BrowserControlException) { }
 var viewport = new ViewportCoordinatesResponse("available", null, new(

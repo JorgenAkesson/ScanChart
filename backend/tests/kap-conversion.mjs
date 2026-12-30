@@ -48,6 +48,7 @@ async function convert(image) {
 test('creates a test-only KAP with the capture dimensions and reference points', async () => {
   const response = await convert(png(coordinates));
   assert.equal(response.status, 200, await response.clone().text());
+  assert.match(response.headers.get('content-disposition'), /NW_1\.00_-1\.00_SE_-1\.00_1\.00\.kap/);
   const bytes = Buffer.from(await response.arrayBuffer());
   const header = bytes.subarray(0, bytes.indexOf(Buffer.from([0x1a, 0]))).toString('ascii');
   assert.match(header, /TEST ONLY - NOT FOR NAVIGATION/);
@@ -55,6 +56,17 @@ test('creates a test-only KAP with the capture dimensions and reference points',
   assert.match(header, /REF\/1,0,0,1\.000000,-1\.000000/);
   assert.match(header, /REF\/3,128,128,-1\.000000,1\.000000/);
   assert.ok(bytes.length > header.length + 128);
+});
+
+test('uses rounded signed corner coordinates without negative zero in the filename', async () => {
+  const view = structuredClone(coordinates);
+  view.corners.northWest = { latitude: 0.004, longitude: -0.004 };
+  view.corners.northEast = { latitude: 0.004, longitude: 2.466 };
+  view.corners.southWest = { latitude: -2.466, longitude: -0.004 };
+  view.corners.southEast = { latitude: -2.466, longitude: 2.466 };
+  const response = await convert(png(view));
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.match(response.headers.get('content-disposition'), /NW_0\.00_0\.00_SE_-2\.47_2\.47\.kap/);
 });
 
 for (const [name, alter] of [

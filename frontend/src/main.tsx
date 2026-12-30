@@ -119,13 +119,16 @@ function App() {
       const coordinateStatus = response.headers.get('X-ScanChart-Coordinates');
       if (coordinateStatus !== 'available' && coordinateStatus !== 'unavailable')
         throw new Error('The backend did not confirm embedded metadata. Restart the updated backend and try again.');
+      const fileStem = response.headers.get('X-ScanChart-File-Stem');
+      if (coordinateStatus === 'available' && !fileStem)
+        throw new Error('The backend did not provide the coordinate filename. Restart the updated backend and try again.');
       const blob = await response.blob();
       if (blob.type !== 'image/png' || blob.size === 0)
         throw new Error('The server did not return a PNG image.');
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'scanchart-map.png';
+      link.download = `${fileStem ?? 'scanchart-map'}.png`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setMessage('PNG download requested.');
@@ -143,7 +146,7 @@ function App() {
       const kapUrl = URL.createObjectURL(kap);
       const kapLink = document.createElement('a');
       kapLink.href = kapUrl;
-      kapLink.download = 'scanchart-map-TEST-ONLY-NOT-FOR-NAVIGATION.kap';
+      kapLink.download = `${fileStem}.kap`;
       kapLink.click();
       setTimeout(() => URL.revokeObjectURL(kapUrl), 1000);
       setMessage('PNG and approximate KAP downloads requested. Allow multiple downloads if prompted. The KAP is not for navigation.');
@@ -194,7 +197,7 @@ function App() {
       if (pending.trim()) consume(pending);
       if (!finished) throw new Error('The capture connection ended before completion; saved files may be incomplete.');
     } catch (failure) {
-      if (controller.signal.aborted) setMessage('Capture cancelled. Already saved files remain; coverage may be incomplete.');
+      if (controller.signal.aborted) setMessage('Capture stopped. Already saved files remain; coverage may be incomplete.');
       else {
         setMessage('Capture stopped. Already saved files remain; coverage may be incomplete.');
         setError(failure instanceof Error ? failure.message : String(failure));
@@ -216,7 +219,7 @@ function App() {
         <button disabled={busy || !status.isOpen} onClick={() => void act('', 'DELETE', undefined, 'Chart browser closed.')}>Close browser</button>
         <button disabled={busy || !status.isOpen} onClick={() => void savePng()}>Save PNG + KAP</button>
       </div>
-      <p>Save PNG + KAP hides the search, login, location and zoom controls only for capture; other overlays and attribution remain. The KAP assumes north-up, untilted Web Mercator and is approximate, test-only and not for navigation. Your browser controls download locations and may ask permission for multiple downloads. Only capture charts you are permitted to copy.</p>
+      <p>Save PNG + KAP hides the search, login, location, zoom and scale controls only for capture; other overlays and attribution remain. The KAP assumes north-up, untilted Web Mercator and is approximate, test-only and not for navigation. Your browser controls download locations and may ask permission for multiple downloads. Only capture charts you are permitted to copy.</p>
       <div className="batch">
         <h3>Capture the visible area</h3>
         <label>Target scale-bar distance (metres)
@@ -225,10 +228,10 @@ function App() {
         </label>
         <div className="actions">
           <button disabled={busy || !status.isOpen || !batchAvailable} onClick={() => void saveArea()}>Auto-save area as KAP</button>
-          <button disabled={!batchRunning} onClick={() => batchAbort.current?.abort()}>Cancel capture</button>
+          <button disabled={!batchRunning} onClick={() => { setMessage('Stopping capture...'); batchAbort.current?.abort(); }}>Stop capture</button>
         </div>
         {!batchAvailable && <p>Automatic capture is unavailable; start or restart the updated backend.</p>}
-        <p>Uses the currently visible map as the area, starts at its upper-left corner and captures one view at a time at the nearest available scale. Saves up to three KAPs automatically to Downloads\ScanChart; larger areas are incomplete. Overlap can require multiple files even at the current scale. Do not move or resize the chart during capture. Test only; not for navigation.</p>
+        <p>Uses the currently visible map as the area, starts at its upper-left corner and captures one view at a time at the nearest available scale. Saves KAPs automatically to Downloads\ScanChart until the area is covered or you stop the capture. Large areas may take a long time and use substantial disk space. Overlap can require multiple files even at the current scale. Do not move or resize the chart during capture. Test only; not for navigation.</p>
         {batchDirectory && <p>Output folder: {batchDirectory}</p>}
       </div>
       <div className="controls">
