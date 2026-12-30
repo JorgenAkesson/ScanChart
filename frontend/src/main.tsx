@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
@@ -13,6 +13,20 @@ type BrowserStatus = { isOpen: boolean; scale: string | null; coordinates: Coord
 const closedStatus: BrowserStatus = { isOpen: false, scale: null,
   coordinates: { status: 'closed', reason: 'Open the chart browser to read its corners.', corners: null, observedAt: null } };
 type Command = 'ZoomIn' | 'ZoomOut' | 'North' | 'South' | 'East' | 'West';
+type BatchProgress = {
+  state: 'working' | 'completed' | 'partial' | 'failed';
+  message: string; saved: number; total: string | null; directory: string | null; scale: string | null;
+};
+
+function isBatchProgress(value: unknown): value is BatchProgress {
+  if (typeof value !== 'object' || value === null) return false;
+  const p = value as Record<string, unknown>;
+  return typeof p.state === 'string' && ['working', 'completed', 'partial', 'failed'].includes(p.state) &&
+    typeof p.message === 'string' && typeof p.saved === 'number' &&
+    (p.total === null || typeof p.total === 'string') &&
+    (p.directory === null || typeof p.directory === 'string') &&
+    (p.scale === null || typeof p.scale === 'string');
+}
 
 async function request(path: string, method = 'GET', body?: object): Promise<Response> {
   const response = await fetch(`/api/browser${path}`, {
@@ -41,6 +55,25 @@ function App() {
   const [error, setError] = useState('');
   const [connectionError, setConnectionError] = useState('');
   const [message, setMessage] = useState('Open the chart to start.');
+  const [scaleMeters, setScaleMeters] = useState('1000');
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchAvailable, setBatchAvailable] = useState(false);
+  const [batchDirectory, setBatchDirectory] = useState('');
+  const batchAbort = useRef<AbortController | null>(null);
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      try {
+        const response = await fetch('/api/browser/batch');
+        if (active) setBatchAvailable(response.ok);
+      } catch {
+        if (active) setBatchAvailable(false);
+      }
+    };
+    void check();
+    const timer = setInterval(() => void check(), 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
   useEffect(() => {
     let active = true;
     let polling = false;
@@ -65,6 +98,7 @@ function App() {
 
   async function act(path: string, method: string, body: object | undefined, success: string) {
     setBusy(true); setError('');
+    setMessage('Working...');
     setStatus(previous => ({ ...previous, coordinates: { status: 'moving', reason: 'Waiting for the chart operation to finish.', corners: null, observedAt: null } }));
     try {
       const result = await api(path, method, body);
@@ -79,7 +113,7 @@ function App() {
   const command = (value: Command) => void act('/command', 'POST', { command: value },
     `${value} gesture sent. Check the chart window; zoom is limited by C-MAP.`);
   async function savePng() {
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setMessage('Capturing the chart...');
     try {
       const response = await request('/snapshot', 'POST');
       const coordinateStatus = response.headers.get('X-ScanChart-Coordinates');
@@ -116,6 +150,61 @@ function App() {
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   }
+  async function saveArea() {
+    const scale = Number(scaleMeters);
+    if (!Number.isFinite(scale) || scale <= 0 || scale > 10000000) {
+      setError('Enter a scale-bar distance between 0 and 10,000,000 metres.');
+      return;
+    }
+    const controller = new AbortController();
+    batchAbort.current = controller;
+    setBusy(true); setBatchRunning(true); setError(''); setBatchDirectory('');
+    setMessage('Preparing the selected viewport...');
+    setStatus(previous => ({ ...previous, coordinates: { status: 'moving', reason: 'Batch capture is running.', corners: null, observedAt: null } }));
+    try {
+      const response = await fetch('/api/browser/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scaleMeters: scale }), signal: controller.signal,
+      });
+      if (!response.ok) {
+        const problem: { detail?: string; title?: string } = await response.json();
+        throw new Error(problem.detail ?? problem.title ?? `Batch capture failed (${response.status}).`);
+      }
+      if (!response.body) throw new Error('The backend did not provide capture progress.');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = '';
+      let finished = false;
+      const consume = (line: string) => {
+        const parsed: unknown = JSON.parse(line);
+        if (!isBatchProgress(parsed)) throw new Error('The backend returned invalid capture progress.');
+        if (parsed.directory) setBatchDirectory(parsed.directory);
+        setMessage(parsed.message);
+        if (parsed.state === 'failed') { setError(parsed.message); finished = true; }
+        if (parsed.state === 'completed' || parsed.state === 'partial') finished = true;
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        pending += decoder.decode(value, { stream: !done });
+        const lines = pending.split('\n');
+        pending = lines.pop() ?? '';
+        for (const line of lines) if (line.trim()) consume(line);
+        if (done) break;
+      }
+      if (pending.trim()) consume(pending);
+      if (!finished) throw new Error('The capture connection ended before completion; saved files may be incomplete.');
+    } catch (failure) {
+      if (controller.signal.aborted) setMessage('Capture cancelled. Already saved files remain; coverage may be incomplete.');
+      else {
+        setMessage('Capture stopped. Already saved files remain; coverage may be incomplete.');
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      batchAbort.current = null;
+      setBatchRunning(false);
+      setBusy(false);
+    }
+  }
   return <main>
     <header><span className="logo">SC</span><div><h1>ScanChart</h1><p>Live chart browser controller</p></div></header>
     <section>
@@ -128,6 +217,20 @@ function App() {
         <button disabled={busy || !status.isOpen} onClick={() => void savePng()}>Save PNG + KAP</button>
       </div>
       <p>Save PNG + KAP hides the search, login, location and zoom controls only for capture; other overlays and attribution remain. The KAP assumes north-up, untilted Web Mercator and is approximate, test-only and not for navigation. Your browser controls download locations and may ask permission for multiple downloads. Only capture charts you are permitted to copy.</p>
+      <div className="batch">
+        <h3>Capture the visible area</h3>
+        <label>Target scale-bar distance (metres)
+          <input type="number" min="0.01" max="10000000" step="any" value={scaleMeters}
+            disabled={busy} onChange={event => setScaleMeters(event.target.value)} />
+        </label>
+        <div className="actions">
+          <button disabled={busy || !status.isOpen || !batchAvailable} onClick={() => void saveArea()}>Auto-save area as KAP</button>
+          <button disabled={!batchRunning} onClick={() => batchAbort.current?.abort()}>Cancel capture</button>
+        </div>
+        {!batchAvailable && <p>Automatic capture is unavailable; start or restart the updated backend.</p>}
+        <p>Uses the currently visible map as the area, starts at its upper-left corner and captures one view at a time at the nearest available scale. Saves up to three KAPs automatically to Downloads\ScanChart; larger areas are incomplete. Overlap can require multiple files even at the current scale. Do not move or resize the chart during capture. Test only; not for navigation.</p>
+        {batchDirectory && <p>Output folder: {batchDirectory}</p>}
+      </div>
       <div className="controls">
         <div><h3>Map zoom</h3><div className="zoom">
           <button aria-label="Zoom out" disabled={busy || !status.isOpen} onClick={() => command('ZoomOut')}>-</button>
@@ -156,7 +259,7 @@ function App() {
           : 'Coordinates unavailable.')}</p>
         <small>Uses an undocumented, read-only C-MAP/React map reference. Site changes can break it. Values clear on movement or failed reads; no scale-based estimates are used. Screen-corner labels assume north-up; a rotated map still reports the actual screen corners.</small>
       </div>
-      <p role="status">{busy ? 'Working...' : message}</p>
+      <p role="status">{message}</p>
       {error && <div role="alert" className="error">{error}</div>}
       {connectionError && <div role="alert" className="error">{connectionError}</div>}
       <div className="note">You can also drag, scroll and search by coordinates directly in the chart window. Handle cookies and sign-in there yourself. PNG capture performs no chart analysis or data extraction. No C-MAP web API is used.</div>

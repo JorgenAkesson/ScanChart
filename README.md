@@ -62,6 +62,18 @@ It retains webpage overlays and uses reduced colors. Projection differences and 
 experimental coordinate source can produce position errors. KAP conversion is skipped with
 an error if coordinates, bearing, pitch, full-canvas coverage or supported corners cannot be
 verified; the PNG download is still requested. Crossing the antimeridian is not supported.
+
+**Auto-save area as KAP** selects the current visible map bounds, moves to the upper-left corner,
+zooms toward the requested scale-bar distance in metres, then captures overlapping views one at
+a time and saves KAPs in a new `Downloads\ScanChart\<run>` folder. The nearest available scale at
+the upper-left corner is used and reported; the scale label may vary across the area at the same zoom. The GUI
+defaults to 1000 m. Even at the current scale, overlap can require multiple files to retain
+coverage after KAP reference points are rounded. At most three files are written; if more are needed, the app reports
+incomplete coverage. Names are unique within each run and existing files are not overwritten.
+Cancel stops further work; completed files remain. Keep the chart open and do not move or resize
+it during the run. The app checks reported map movement, tile readiness, corner positions and
+coverage for each image, including the generated KAP reference points, but cannot independently verify every rendered chart detail or promise
+positional accuracy. These KAPs are **test-only and not for navigation**.
 Capture requests are serialized with navigation commands. PNG bytes are streamed to your
 browser. During KAP conversion, temporary PNG and KAP files are written on the backend
 machine and deleted afterward; they are not sent to an external AI service.
@@ -116,6 +128,9 @@ Respect C-MAP terms. Not for navigation.
   when the chart is closed and 502 if capture fails.
 - `POST /api/browser/kap`: convert the supplied ScanChart PNG into an approximate test-only
   KAP, subject to the calibration checks above.
+- `GET /api/browser/batch`: check whether automatic capture is available.
+- `POST /api/browser/batch`: capture the current viewport at a requested scale-bar distance,
+  stream progress as newline-delimited JSON and automatically save up to three test-only KAPs.
 - `GET /openapi/v1.json`: API metadata.
 
 Example requests are in `backend/ScanChart.http`.
@@ -124,13 +139,17 @@ Example requests are in `backend/ScanChart.http`.
 dotnet build .\backend\ScanChart.Api.csproj --no-restore
 dotnet run .\tests\PngMetadataChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 dotnet run .\tests\SearchPanelCaptureChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
+dotnet run .\tests\BatchCaptureChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
+dotnet run .\tests\BatchCaptureIntegrationChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 node --test .\backend\tests\kap-conversion.mjs
 cd .\frontend
 npm run build
 npm test
 ```
 
-The KAP integration test requires the backend and converter to be running/installed.
+The KAP integration test requires the backend and converter to be running/installed. The batch
+integration test uses a synthetic chart and briefly creates and removes its own test files in
+the Downloads\ScanChart folder; it does not contact C-MAP.
 With the backend running, from the root:
 
 ```powershell

@@ -91,6 +91,35 @@ public sealed class KapConverter(IWebHostEnvironment environment, ILogger<KapCon
 
     private static string Number(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 
+    internal static MercatorBounds ReadReferenceBounds(byte[] kap, ViewportCoordinatesResponse source)
+    {
+        var marker = Array.IndexOf(kap, (byte)0x1a);
+        if (marker <= 0 || marker > 65536 || source.Canvas is null)
+            throw new BrowserControlException("KAP reference header is missing or invalid.", 502);
+        var refs = Encoding.ASCII.GetString(kap, 0, marker).Split('\n')
+            .Select(line => line.Trim()).Where(line => line.StartsWith("REF/", StringComparison.Ordinal)).ToArray();
+        if (refs.Length != 4) throw new BrowserControlException("KAP reference points are missing or invalid.", 502);
+        var width = (int)Math.Round(source.Canvas.Width);
+        var height = (int)Math.Round(source.Canvas.Height);
+        var expected = new[] { (0, 0), (width, 0), (width, height), (0, height) };
+        var positions = new GeographicPositionResponse[4];
+        for (var index = 0; index < refs.Length; index++)
+        {
+            var parts = refs[index].Split(',');
+            if (parts.Length != 5 || parts[0] != $"REF/{index + 1}" ||
+                !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var x) ||
+                !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var y) ||
+                (x, y) != expected[index] ||
+                !double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var latitude) ||
+                !double.TryParse(parts[4], NumberStyles.Float, CultureInfo.InvariantCulture, out var longitude))
+                throw new BrowserControlException("KAP reference points are missing or invalid.", 502);
+            positions[index] = new(longitude, latitude);
+        }
+        return MercatorBounds.FromCoordinates(source with {
+            Corners = new(positions[0], positions[1], positions[3], positions[2])
+        });
+    }
+
     private static void Validate(byte[] png, ViewportCoordinatesResponse c)
     {
         var p = c.Corners;

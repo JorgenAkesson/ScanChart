@@ -29,3 +29,12 @@ POST {{baseUrl}}/api/browser/kap
 Content-Type: image/png
 
 < ./scanchart-map.png
+
+### Check automatic area capture availability
+GET {{baseUrl}}/api/browser/batch
+
+### Start automatic capture of the current viewport (only with permission; writes KAP files)
+POST {{baseUrl}}/api/browser/batch
+Content-Type: application/json
+
+{"scaleMeters":1000}

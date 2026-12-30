@@ -12,6 +12,8 @@ function inspect({ missing = false, moving = false, invalid = false, centerMisma
     isMoving: () => moving,
     getBearing: () => 0,
     getPitch: () => 0,
+    getZoom: () => 12,
+    areTilesLoaded: () => true,
     getCenter: () => ({ lng: longitudeOffset + (centerMismatch ? 5 : 0), lat: 0 }),
     unproject: ([x, y]) => ({ lng: invalid ? NaN : longitudeOffset + (x / width - 0.5) * 20, lat: (0.5 - y / 600) * 10 }),
   };

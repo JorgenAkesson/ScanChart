@@ -34,6 +34,10 @@ button:focus-visible { outline: 3px solid #29acb5; outline-offset: 2px; }
 .corner-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
 .corner-fields label { font-size: 12px; color: #607784; }
 .corner-fields input { display: block; width: 100%; margin-top: 6px; border: 1px solid #c8d7de; border-radius: 6px; padding: 10px; background: #f6f9fa; color: #243b49; font: inherit; font-variant-numeric: tabular-nums; }
+.batch { margin-top: 28px; }
+.batch label { display: block; color: #607784; font-size: 13px; margin-bottom: 12px; }
+.batch input { display: block; width: 180px; max-width: 100%; margin-top: 6px; border: 1px solid #c8d7de; border-radius: 6px; padding: 10px; color: #243b49; font: inherit; }
+.batch input:focus-visible { outline: 3px solid #29acb5; outline-offset: 2px; }
 .corners small { display: block; font-size: 12px; line-height: 1.6; color: #607784; }
 .error { background: #fce4e4; color: #9e3030; padding: 14px; margin: 16px 0; border-radius: 8px; }
 footer { margin: 20px 0; font-size: 12px; color: #607784; text-align: center; }

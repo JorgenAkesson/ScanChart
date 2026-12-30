@@ -54,5 +54,7 @@
     },
     bearing: typeof map.getBearing === 'function' ? map.getBearing() : null,
     pitch: typeof map.getPitch === 'function' ? map.getPitch() : null,
+    zoom: typeof map.getZoom === 'function' ? map.getZoom() : null,
+    tilesLoaded: typeof map.areTilesLoaded === 'function' ? map.areTilesLoaded() : null,
   };
 }

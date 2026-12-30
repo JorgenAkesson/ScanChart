@@ -1,4 +1,6 @@
 using System.Text.Json.Serialization;
+using System.Text.Json;
+using Microsoft.Playwright;
 using ScanChart;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -58,4 +60,38 @@ app.MapPost("/api/browser/kap", async (HttpContext context, KapConverter convert
     return TypedResults.File(kap, "application/octet-stream", "scanchart-map-TEST-ONLY-NOT-FOR-NAVIGATION.kap");
 }).WithSummary("Convert a ScanChart PNG into an approximate, test-only KAP.")
   .WithDescription("Assumes north-up, untilted Web Mercator; not suitable for navigation.");
+app.MapGet("/api/browser/batch", () => TypedResults.Ok(new { available = true }))
+    .WithSummary("Check whether automatic area capture is available.");
+app.MapPost("/api/browser/batch", async (BatchCaptureRequest request, HttpContext context,
+    BrowserController browser, KapConverter converter, ILoggerFactory loggerFactory, CancellationToken ct) =>
+{
+    if (!double.IsFinite(request.ScaleMeters) || request.ScaleMeters <= 0 || request.ScaleMeters > 10_000_000)
+    {
+        await Results.Problem("Scale must be greater than zero and at most 10,000,000 metres.", statusCode: 400).ExecuteAsync(context);
+        return;
+    }
+    context.Response.ContentType = "application/x-ndjson; charset=utf-8";
+    context.Response.Headers.CacheControl = "no-store";
+    var logger = loggerFactory.CreateLogger("BatchCapture");
+    var last = new BatchCaptureProgress("working", "Preparing capture.", 0);
+    async Task Report(BatchCaptureProgress progress, CancellationToken token)
+    {
+        last = progress;
+        await context.Response.WriteAsync(JsonSerializer.Serialize(progress, JsonSerializerOptions.Web) + "\n", token);
+        await context.Response.Body.FlushAsync(token);
+    }
+    try { await browser.CaptureBatchAsync(request.ScaleMeters, converter, Report, ct); }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    catch (BrowserControlException ex)
+    {
+        logger.LogWarning("Batch capture stopped: {Reason}", ex.Message);
+        await Report(last with { State = "failed", Message = ex.Message }, ct);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlaywrightException or TimeoutException or JsonException)
+    {
+        logger.LogWarning(ex, "Batch capture failed.");
+        await Report(last with { State = "failed", Message = "Batch capture failed. Already saved files remain in the output folder; check the backend log." }, ct);
+    }
+}).WithSummary("Capture the current viewport as a bounded set of approximate test-only KAP files.")
+  .WithDescription("Starts at the upper-left, saves at most three files into the Windows Downloads folder and reports partial coverage. Not for navigation.");
 app.Run();

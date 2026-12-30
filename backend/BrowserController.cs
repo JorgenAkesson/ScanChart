@@ -23,7 +23,8 @@ public sealed record MapCornersResponse(
 /// <summary>An experimental coordinate read with explicit availability and observation time.</summary>
 public sealed record ViewportCoordinatesResponse(
     string Status, string? Reason, MapCornersResponse? Corners, DateTimeOffset? ObservedAt = null,
-    MapCanvasResponse? Canvas = null, double? Bearing = null, double? Pitch = null);
+    MapCanvasResponse? Canvas = null, double? Bearing = null, double? Pitch = null,
+    double? Zoom = null, bool? TilesLoaded = null);
 
 /// <summary>The chart canvas rectangle within the screenshot viewport, in CSS pixels.</summary>
 public sealed record MapCanvasResponse(double X, double Y, double Width, double Height, double ViewportWidth, double ViewportHeight);
@@ -48,7 +49,7 @@ public sealed class BrowserControlException(string message, int statusCode) : Ex
     public int StatusCode { get; } = statusCode;
 }
 
-public sealed class BrowserController(ILogger<BrowserController> logger) : IBrowserController, IHostedService
+public sealed partial class BrowserController(ILogger<BrowserController> logger) : IBrowserController, IHostedService
 {
     public const string SearchPanelSelector = "[class*=\"styles__SearchWrapper-\"]:has(input[name=\"searchBarInput\"])";
     public const string SearchPanelScreenshotStyle = SearchPanelSelector + ", " + SearchPanelSelector + " * { visibility: hidden !important; }";
@@ -145,58 +146,62 @@ public sealed class BrowserController(ILogger<BrowserController> logger) : IBrow
     public async Task<ChartSnapshot> CaptureAsync(CancellationToken ct)
     {
         await gate.WaitAsync(ct);
-        try
-        {
-            if (!IsOpen || page is null)
-                throw new BrowserControlException("Open the chart browser before saving a PNG.", 409);
-            await page.Locator("canvas.mapboxgl-canvas[aria-label='Map']")
-                .WaitForAsync(new() { State = WaitForSelectorState.Visible });
-            if (await page.Locator(SearchPanelSelector).CountAsync() != 1)
-                throw new BrowserControlException("Could not identify the chart search panel to hide it. The site layout may have changed; no image was saved.", 409);
-            if (await page.Locator(LocateControlSelector).CountAsync() != 1 ||
-                await page.Locator(ZoomControlSelector).CountAsync() != 1)
-                throw new BrowserControlException("Could not identify the chart location and zoom controls to hide them. The site layout may have changed; no image was saved.", 409);
-            var loginCount = await page.Locator(LoginControlSelector).CountAsync();
-            if (loginCount > 1 || (loginCount == 0 && await page.GetByRole(AriaRole.Button, new() { Name = "LOG IN", Exact = true }).CountAsync() > 0))
-                throw new BrowserControlException("Could not identify the chart login control to hide it. The site layout may have changed; no image was saved.", 409);
-            ct.ThrowIfCancellationRequested();
-            var before = await StatusAsync();
-            var capturedAt = DateTimeOffset.UtcNow;
-            var image = await page.ScreenshotAsync(new() {
-                Type = ScreenshotType.Png, Scale = ScreenshotScale.Css, FullPage = false, Timeout = 5000,
-                Style = ScreenshotStyle
-            });
-            var after = await StatusAsync();
-            var coordinates = before.Coordinates;
-            if (coordinates.Status != "available" || after.Coordinates.Status != "available")
-                coordinates = new("unavailable", "Coordinates could not be verified for this screenshot. " +
-                    (coordinates.Reason ?? after.Coordinates.Reason), null);
-            else if (coordinates.Corners != after.Coordinates.Corners || coordinates.Canvas != after.Coordinates.Canvas ||
-                coordinates.Bearing != after.Coordinates.Bearing || coordinates.Pitch != after.Coordinates.Pitch)
-                coordinates = new("unavailable", "The map moved or resized during capture. Take another screenshot after it settles.", null);
-            else
-                coordinates = coordinates with { ObservedAt = capturedAt };
-            ct.ThrowIfCancellationRequested();
-            var json = JsonSerializer.Serialize(new
-            {
-                schemaVersion = 1,
-                source = ChartUrl,
-                capturedAt,
-                coordinateSystem = "WGS84",
-                coordinateOrder = "longitude,latitude",
-                coordinateSource = "experimental private React/Mapbox unproject",
-                screenshotScale = "CSS pixels",
-                coordinates,
-                warning = "Not for navigation. Undocumented coordinate source. Corner positions describe the chart canvas, not page controls. This PNG is not a certified georeferenced chart."
-            }, JsonSerializerOptions.Web);
-            return new(PngMetadata.Embed(image, json), coordinates.Status);
-        }
+        try { return await CaptureCoreAsync(ct); }
         catch (Exception exception) when (exception is PlaywrightException or TimeoutException)
         {
             logger.LogWarning(exception, "Chart screenshot capture failed.");
             throw new BrowserControlException("Could not capture the chart. Check that the chart window is open and has loaded, then try again.", 502);
         }
         finally { gate.Release(); }
+    }
+
+    private async Task<ChartSnapshot> CaptureCoreAsync(CancellationToken ct)
+    {
+        if (!IsOpen || page is null)
+            throw new BrowserControlException("Open the chart browser before saving a PNG.", 409);
+        await page.Locator("canvas.mapboxgl-canvas[aria-label='Map']")
+            .WaitForAsync(new() { State = WaitForSelectorState.Visible });
+        if (await page.Locator(SearchPanelSelector).CountAsync() != 1)
+            throw new BrowserControlException("Could not identify the chart search panel to hide it. The site layout may have changed; no image was saved.", 409);
+        if (await page.Locator(LocateControlSelector).CountAsync() != 1 ||
+            await page.Locator(ZoomControlSelector).CountAsync() != 1)
+            throw new BrowserControlException("Could not identify the chart location and zoom controls to hide them. The site layout may have changed; no image was saved.", 409);
+        var loginCount = await page.Locator(LoginControlSelector).CountAsync();
+        if (loginCount > 1 || (loginCount == 0 && await page.GetByRole(AriaRole.Button, new() { Name = "LOG IN", Exact = true }).CountAsync() > 0))
+            throw new BrowserControlException("Could not identify the chart login control to hide it. The site layout may have changed; no image was saved.", 409);
+        ct.ThrowIfCancellationRequested();
+        var before = await StatusAsync();
+        var capturedAt = DateTimeOffset.UtcNow;
+        var image = await page.ScreenshotAsync(new() {
+            Type = ScreenshotType.Png, Scale = ScreenshotScale.Css, FullPage = false, Timeout = 5000,
+            Style = ScreenshotStyle
+        });
+        var after = await StatusAsync();
+        var coordinates = before.Coordinates;
+        if (coordinates.Status != "available" || after.Coordinates.Status != "available")
+            coordinates = new("unavailable", "Coordinates could not be verified for this screenshot. " +
+                (coordinates.Reason ?? after.Coordinates.Reason), null);
+        else if (coordinates.Corners != after.Coordinates.Corners || coordinates.Canvas != after.Coordinates.Canvas ||
+            coordinates.Bearing != after.Coordinates.Bearing || coordinates.Pitch != after.Coordinates.Pitch ||
+            coordinates.Zoom != after.Coordinates.Zoom ||
+            (coordinates.TilesLoaded == true && after.Coordinates.TilesLoaded != true))
+            coordinates = new("unavailable", "The map moved, resized or started loading during capture. Take another screenshot after it settles.", null);
+        else
+            coordinates = coordinates with { ObservedAt = capturedAt };
+        ct.ThrowIfCancellationRequested();
+        var json = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            source = ChartUrl,
+            capturedAt,
+            coordinateSystem = "WGS84",
+            coordinateOrder = "longitude,latitude",
+            coordinateSource = "experimental private React/Mapbox unproject",
+            screenshotScale = "CSS pixels",
+            coordinates,
+            warning = "Not for navigation. Undocumented coordinate source. Corner positions describe the chart canvas, not page controls. This PNG is not a certified georeferenced chart."
+        }, JsonSerializerOptions.Web);
+        return new(PngMetadata.Embed(image, json), coordinates.Status);
     }
 
     public async Task CloseAsync(CancellationToken ct)
