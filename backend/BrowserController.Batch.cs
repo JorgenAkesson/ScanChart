@@ -204,22 +204,58 @@ public sealed partial class BrowserController
                 throw new BrowserControlException("The selected zoom is too detailed to retain the required KAP reference margin.", 409);
             var deltaX = (view.CenterX - cell.CenterX) / view.Width;
             var deltaY = (cell.CenterY - view.CenterY) / view.Height;
-            if (centerOnCell ? Math.Abs(deltaX) <= 0.02 && Math.Abs(deltaY) <= 0.02 : view.Contains(padded))
+            var centerTolerance = centerOnCell ? 0.02 : 0.005;
+            if (Math.Abs(deltaX) <= centerTolerance && Math.Abs(deltaY) <= centerTolerance &&
+                (centerOnCell || view.Contains(padded)))
                 return;
             var distance = Math.Sqrt(deltaX * deltaX + deltaY * deltaY);
             stalled = distance >= previousDistance - 0.000001 ? stalled + 1 : 0;
             if (stalled >= 3)
+            {
+                if (!centerOnCell && view.Contains(padded))
+                {
+                    logger.LogDebug("Chart centering stalled, but the assigned area and KAP margin are fully covered.");
+                    return;
+                }
                 throw new BrowserControlException($"The chart stopped responding before it reached the next area (horizontal {deltaX:F4}, vertical {deltaY:F4} screen widths/heights away).", 409);
+            }
             previousDistance = distance;
-            var moveX = centerOnCell ? Math.Abs(deltaX) > 0.02 : view.West > padded.West || view.East < padded.East;
-            var dx = moveX ? Math.Clamp(deltaX * canvas.Width * 0.5, -canvas.Width * 0.5, canvas.Width * 0.5) : 0;
-            var dy = moveX ? 0 : Math.Clamp(deltaY * canvas.Height * 0.5, -canvas.Height * 0.5, canvas.Height * 0.5);
-            var x = (float)(canvas.X + canvas.Width * (moveX ? (dx > 0 ? 0.1 : 0.9) : 0.5));
-            var y = (float)(canvas.Y + canvas.Height * (moveX ? 0.5 : (dy > 0 ? 0.1 : 0.9)));
+            var dx = Math.Clamp(deltaX * canvas.Width, -canvas.Width * 0.8, canvas.Width * 0.8);
+            var dy = Math.Clamp(deltaY * canvas.Height, -canvas.Height * 0.8, canvas.Height * 0.8);
+            var candidates = (from factor in new[] { 1.0, 0.75, 0.5, 0.25 }
+                let moveX = dx * factor
+                let moveY = dy * factor
+                let minX = Math.Max(canvas.Width * 0.1, canvas.Width * 0.1 - moveX)
+                let maxX = Math.Min(canvas.Width * 0.9, canvas.Width * 0.9 - moveX)
+                let minY = Math.Max(canvas.Height * 0.1, canvas.Height * 0.1 - moveY)
+                let maxY = Math.Min(canvas.Height * 0.9, canvas.Height * 0.9 - moveY)
+                from fractionX in new[] { 0.5, 0.1, 0.9 }
+                from fractionY in new[] { 0.5, 0.1, 0.9 }
+                select new {
+                    X = (float)(canvas.X + minX + (maxX - minX) * fractionX),
+                    Y = (float)(canvas.Y + minY + (maxY - minY) * fractionY),
+                    Dx = moveX, Dy = moveY
+                }).ToArray();
+            var candidateIndex = await page!.EvaluateAsync<int>("""
+                candidates => {
+                    const canvas = document.querySelector("canvas.mapboxgl-canvas[aria-label='Map']");
+                    return candidates.findIndex(point => document.elementFromPoint(point.X, point.Y) === canvas);
+                }
+                """, candidates);
+            if (candidateIndex < 0)
+                throw new BrowserControlException("No unobstructed chart drag is available. Dismiss dialogs or panels in the chart window and try again.", 409);
+            var candidate = candidates[candidateIndex];
+            var x = candidate.X;
+            var y = candidate.Y;
             await EnsureMapInteractiveAsync(x, y);
             await throttle.WaitAsync(ct);
             await page!.Mouse.DownAsync();
-            try { await page.Mouse.MoveAsync(x + (float)dx, y + (float)dy, new() { Steps = 12 }); }
+            try
+            {
+                await page.Mouse.MoveAsync(x + (float)candidate.Dx, y + (float)candidate.Dy, new() { Steps = 12 });
+                // Let the map's recent drag-velocity samples expire before release to avoid a fling.
+                await Task.Delay(250, ct);
+            }
             finally
             {
                 await page.Mouse.UpAsync();

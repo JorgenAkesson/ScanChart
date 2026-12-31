@@ -52,8 +52,9 @@ public sealed class CaptureGrid
             !double.IsFinite(frame.Width) || !double.IsFinite(frame.Height) ||
             area.Width <= 0 || area.Height <= 0 || frame.Width <= 0 || frame.Height <= 0)
             throw new BrowserControlException("Cannot plan a capture grid from invalid map bounds.", 409);
-        var columns = Math.Ceiling(area.Width / (frame.Width * 0.95));
-        var rows = Math.Ceiling(area.Height / (frame.Height * 0.95));
+        // Reserve 0.5% per edge for KAP references and another 0.5% for gesture drift.
+        var columns = Math.Ceiling(area.Width / (frame.Width * 0.98));
+        var rows = Math.Ceiling(area.Height / (frame.Height * 0.98));
         if (columns > int.MaxValue || rows > int.MaxValue)
             throw new BrowserControlException("The selected area is too large for this zoom level.", 400);
         Columns = Math.Max(1, (int)columns);

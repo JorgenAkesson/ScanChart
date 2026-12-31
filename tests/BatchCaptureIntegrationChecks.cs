@@ -20,6 +20,7 @@ await page.SetContentAsync("""
       .styles__SearchWrapper-test, .styles__WidgetsWrapper-test, .styles__LoginWidget-test {
         position: absolute; top: 0; left: 0;
       }
+      .styles__SearchWrapper-test { width: 320px; height: 160px; background: white; }
     </style>
     <div class="mapboxgl-map"><canvas class="mapboxgl-canvas" aria-label="Map" width="1280" height="800"></canvas></div>
     <div class="styles__SearchWrapper-test"><input name="searchBarInput"></div>
@@ -32,8 +33,9 @@ await page.SetContentAsync("""
       const gradient = context.createLinearGradient(0, 0, 1280, 800);
       gradient.addColorStop(0, '#001188'); gradient.addColorStop(1, '#ffee88');
       context.fillStyle = gradient; context.fillRect(0, 0, 1280, 800);
-      let x = 0.2, y = 1.2, zoom = 10, drag = null;
+      let x = 0.2, y = 1.2, zoom = 10, drag = null, dragOrigin = null, lastDragTime = 0;
       let unitFactor = 1;
+      window.dragEfficiency = 1;
       const unit = () => 0.00001 * unitFactor * Math.pow(2, 10 - zoom);
       window.useTinyArea = () => {
         x = 11.11 * Math.PI / 180;
@@ -56,13 +58,22 @@ await page.SetContentAsync("""
         const metres = 1000 * Math.pow(2, 10 - zoom);
         document.querySelector('.mapboxgl-ctrl-scale').textContent = metres >= 1000 ? `${metres / 1000}km` : `${metres}m`;
       }, { passive: false });
-      canvas.addEventListener('mousedown', e => { window.gestureTimes.push(performance.now()); drag = [e.clientX, e.clientY]; });
+      canvas.addEventListener('mousedown', e => {
+        window.gestureTimes.push(performance.now()); drag = [e.clientX, e.clientY]; dragOrigin = [x, y];
+      });
       window.addEventListener('mousemove', e => {
         if (!drag) return;
-        x -= (e.clientX - drag[0]) * unit(); y += (e.clientY - drag[1]) * unit();
+        x -= (e.clientX - drag[0]) * unit() * window.dragEfficiency;
+        y += (e.clientY - drag[1]) * unit() * window.dragEfficiency;
+        lastDragTime = performance.now();
         drag = [e.clientX, e.clientY];
       });
-      window.addEventListener('mouseup', () => { drag = null; });
+      window.addEventListener('mouseup', () => {
+        if (window.simulateInertia && dragOrigin && performance.now() - lastDragTime < 200) {
+          x += (x - dragOrigin[0]) * 1.7; y += (y - dragOrigin[1]) * 1.7;
+        }
+        drag = null; dragOrigin = null;
+      });
     </script>
     """);
 var controller = new BrowserController(NullLogger<BrowserController>.Instance);
@@ -146,6 +157,92 @@ try
             finally { await page.UnrouteAllAsync(); }
         }
         Console.WriteLine("PASS: Five-second move delay, cancellation and C-MAP rejection handling.");
+    }
+    else if (args.Contains("--positioning-only"))
+    {
+        var status = await controller.GetStatusAsync(CancellationToken.None);
+        var view = MercatorBounds.FromCoordinates(status.Coordinates);
+        var throttleType = typeof(BrowserController).GetNestedType("BatchMoveThrottle", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Batch move throttle missing.");
+        var move = typeof(BrowserController).GetMethod("MoveToCellAsync", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Batch positioning missing.");
+        async Task Position(MercatorBounds cell)
+        {
+            var throttle = Activator.CreateInstance(throttleType, nonPublic: true)
+                ?? throw new InvalidOperationException("Could not create batch move throttle.");
+            await (Task)(move.Invoke(controller, [cell, status.Coordinates.Zoom!.Value, status.Coordinates.Canvas!,
+                throttle, CancellationToken.None, false])
+                ?? throw new InvalidOperationException("Positioning did not return a task."));
+        }
+        await page.EvaluateAsync("window.dragEfficiency = 0");
+        await Position(new(view.CenterX - view.Width * 0.2509, view.CenterY - view.Height * 0.2469,
+            view.CenterX + view.Width * 0.2491, view.CenterY + view.Height * 0.2531));
+        Check(await page.EvaluateAsync<int>("window.gestureTimes.length") == 0,
+            "The reported small residual must not require another drag when coverage is verified.");
+        await Position(new(view.CenterX - view.Width * 0.24, view.CenterY - view.Height * 0.24,
+            view.CenterX + view.Width * 0.26, view.CenterY + view.Height * 0.26));
+        try
+        {
+            await Position(new(view.East + view.Width, view.South, view.East + view.Width * 1.5, view.CenterY));
+            throw new InvalidOperationException("Positioning accepted an uncovered area after stalled drags.");
+        }
+        catch (BrowserControlException ex) when (ex.Message.Contains("stopped responding")) { }
+        await page.EvaluateAsync("window.dragEfficiency = 1; window.gestureTimes = []; x = 0.2; y = 1.2");
+        var distant = new MercatorBounds(view.CenterX - view.Width * 0.85, view.CenterY + view.Height * 0.75,
+            view.CenterX - view.Width * 0.75, view.CenterY + view.Height * 0.85);
+        await Position(distant);
+        Check(await page.EvaluateAsync<int>("window.gestureTimes.length") == 2,
+            "An obstructed full-length diagonal must use two safe shorter drags.");
+        await page.EvaluateAsync("""
+            const dialog = document.createElement('div');
+            dialog.style.cssText = 'position:fixed;inset:0;z-index:100;background:white';
+            document.body.append(dialog);
+            """);
+        try
+        {
+            await Position(new(view.CenterX, view.CenterY, view.East, view.North));
+            throw new InvalidOperationException("Positioning ignored a blocking dialog.");
+        }
+        catch (BrowserControlException ex) when (ex.Message.Contains("No unobstructed")) { }
+        Console.WriteLine("PASS: Coverage-based stall handling, safe shorter drags and blocking-dialog errors.");
+    }
+    else if (args.Contains("--aligned-grid"))
+    {
+        await page.EvaluateAsync("window.dragEfficiency = 0.995; window.simulateInertia = true");
+        var originalArea = MercatorBounds.FromCoordinates((await controller.GetStatusAsync(CancellationToken.None)).Coordinates);
+        var result = await Run(500);
+        Check(result[^1].State == "completed" && result[^1].Saved == 9 && result[^1].Total == "9",
+            "Aligned capture must save all nine charts.");
+        var frame = MercatorBounds.FromCoordinates((await controller.GetStatusAsync(CancellationToken.None)).Coordinates);
+        var grid = new CaptureGrid(originalArea, frame);
+        var captures = new List<MercatorBounds>();
+        for (var index = 0; index < 9; index++)
+        {
+            var header = System.Text.Encoding.ASCII.GetString(await File.ReadAllBytesAsync(FileFor(result[^1].Directory!, index + 1)))
+                .Split('\x1a')[0];
+            var refs = header.Split('\n').Where(line => line.StartsWith("REF/")).ToArray();
+            Check(refs.Length == 4, "Each chart must contain four KAP reference points.");
+            var nw = refs[0].Trim().Split(',');
+            var se = refs[2].Trim().Split(',');
+            double Num(string value) => double.Parse(value, CultureInfo.InvariantCulture);
+            double X(double lon) => lon * Math.PI / 180;
+            double Y(double lat) => Math.Log(Math.Tan(Math.PI / 4 + lat * Math.PI / 360));
+            var bounds = new MercatorBounds(X(Num(nw[4])), Y(Num(se[3])), X(Num(se[4])), Y(Num(nw[3])));
+            var cell = grid.Cell(index);
+            Check(bounds.Contains(cell), $"Chart {index + 1} must cover its assigned area.");
+            Check(Math.Abs(bounds.CenterX - cell.CenterX) <= frame.Width * 0.0051 &&
+                Math.Abs(bounds.CenterY - cell.CenterY) <= frame.Height * 0.0051,
+                $"Chart {index + 1} must align with its grid center, not merely cover its cell.");
+            captures.Add(bounds);
+        }
+        Check(Math.Abs(captures[0].West - captures[5].West) <= frame.Width * 0.0102 &&
+            Math.Abs(captures[0].West - captures[6].West) <= frame.Width * 0.0102,
+            "The left edge must stay aligned across all three rows, including the lower-left chart.");
+        Check(captures[6].West <= originalArea.West && captures[6].South <= originalArea.South,
+            "The lower-left chart must extend beyond both original area boundaries.");
+        var moves = await page.EvaluateAsync<int>("window.gestureTimes.length");
+        Check(moves == 11, $"Expected one initial drag, one zoom and nine capture drags, not {moves} movements.");
+        Console.WriteLine("PASS: Nine generated KAPs cover and align with gesture drift, using eleven movements.");
     }
     else if (args.Contains("--one-capture"))
     {

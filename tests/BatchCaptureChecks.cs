@@ -19,6 +19,15 @@ Check(cells[^1].East == area.East && cells[^1].South == area.South, "Last cell r
 Check(cells[2].East == cells[3].East, "Alternate rows must reverse direction.");
 var single = new CaptureGrid(area, area);
 Check(single.Count == 4, "An unchanged viewport must retain overlap for rounded KAP reference points.");
+var efficient = new CaptureGrid(new(0, 0, 7.8, 5.85), frame);
+Check(efficient.Count == 4, "A two-by-two grid must suffice when each cell retains reference and gesture margins.");
+for (long index = 0; index < efficient.Count; index++)
+{
+    var cell = efficient.Cell(index);
+    Check(cell.Width + frame.Width * 0.02 <= frame.Width &&
+        cell.Height + frame.Height * 0.02 <= frame.Height,
+        "The smaller grid must still reserve both reference margins and gesture drift.");
+}
 var large = new CaptureGrid(area, new MercatorBounds(0, 0, 0.1, 0.1));
 Check(large.Count > 100, "A detailed capture must plan more than 100 files.");
 try { _ = new CaptureGrid(area, new MercatorBounds(0, 0, 0, 1)); throw new InvalidOperationException("Zero-sized frame accepted."); }

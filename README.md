@@ -75,7 +75,15 @@ zooms toward the requested scale-bar distance in metres, then captures overlappi
 a time and saves KAPs in a new `Downloads\ScanChart\<run>` folder. The nearest available scale at
 the upper-left corner is used and reported; the scale label may vary across the area at the same zoom. The GUI
 defaults to 1000 m. Even at the current scale, overlap can require multiple files to retain
-coverage after KAP reference points are rounded. There is no file-count limit; large areas can
+coverage after KAP reference points are rounded. The grid uses up to 98% of each viewport dimension,
+reserving room for KAP reference margins and gesture drift while avoiding unnecessary captures.
+Captures follow a snake path and use combined horizontal/vertical drags of up to 80% of the viewport.
+Drag starts are hit-tested to avoid the search panel and other controls; shorter drags are used
+when no unobstructed start is available for the full movement. Blocking dialogs remain an explicit error.
+The mouse is held briefly before each drag release to suppress inertial flinging and overshoot.
+Centering allows 0.5% drift; if centering stalls, capture continues only when the assigned area and
+reference margins are fully covered. Small differences can remain at the outer boundary.
+There is no file-count limit; large areas can
 take a long time and use substantial disk space. Each name contains the screenshot's northwest and
 southeast coordinates as above, followed by a capture sequence number so rounded names remain unique.
 Existing files are not overwritten. The two-decimal names are approximate; the KAP reference points
@@ -154,6 +162,8 @@ dotnet run .\tests\PngMetadataChecks.cs --property RestoreSources=https://api.nu
 dotnet run .\tests\SearchPanelCaptureChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 dotnet run .\tests\BatchCaptureChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 dotnet run .\tests\BatchCaptureIntegrationChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
+dotnet run .\tests\BatchCaptureIntegrationChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json -- --aligned-grid
+dotnet run .\tests\BatchCaptureIntegrationChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json -- --positioning-only
 dotnet run .\tests\KapConverterRetryChecks.cs --property RestoreSources=https://api.nuget.org/v3/index.json
 node --test .\backend\tests\kap-conversion.mjs
 cd .\frontend
