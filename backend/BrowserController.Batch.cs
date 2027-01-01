@@ -273,7 +273,7 @@ public sealed partial class BrowserController
         {
             if (lastMove is long previous)
             {
-                var remaining = TimeSpan.FromSeconds(5) - Stopwatch.GetElapsedTime(previous);
+                var remaining = TimeSpan.FromSeconds(2) - Stopwatch.GetElapsedTime(previous);
                 if (remaining > TimeSpan.Zero) await Task.Delay(remaining, ct);
             }
             ct.ThrowIfCancellationRequested();

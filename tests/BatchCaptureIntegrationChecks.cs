@@ -100,7 +100,7 @@ try
         var timer = System.Diagnostics.Stopwatch.StartNew();
         mark.Invoke(throttle, null);
         await Wait(CancellationToken.None);
-        Check(timer.Elapsed >= TimeSpan.FromSeconds(5), "Automated moves must be at least five seconds apart.");
+        Check(timer.Elapsed >= TimeSpan.FromSeconds(2), "Automated moves must be at least two seconds apart.");
         mark.Invoke(throttle, null);
         using (var cancellation = new CancellationTokenSource(100))
         {
@@ -156,7 +156,7 @@ try
             catch (BrowserControlException ex) when (ex.Message.Contains($"HTTP {statusCode}")) { }
             finally { await page.UnrouteAllAsync(); }
         }
-        Console.WriteLine("PASS: Five-second move delay, cancellation and C-MAP rejection handling.");
+        Console.WriteLine("PASS: Two-second move delay, cancellation and C-MAP rejection handling.");
     }
     else if (args.Contains("--positioning-only"))
     {
@@ -210,7 +210,9 @@ try
     {
         await page.EvaluateAsync("window.dragEfficiency = 0.995; window.simulateInertia = true");
         var originalArea = MercatorBounds.FromCoordinates((await controller.GetStatusAsync(CancellationToken.None)).Coordinates);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         var result = await Run(500);
+        timer.Stop();
         Check(result[^1].State == "completed" && result[^1].Saved == 9 && result[^1].Total == "9",
             "Aligned capture must save all nine charts.");
         var frame = MercatorBounds.FromCoordinates((await controller.GetStatusAsync(CancellationToken.None)).Coordinates);
@@ -242,7 +244,12 @@ try
             "The lower-left chart must extend beyond both original area boundaries.");
         var moves = await page.EvaluateAsync<int>("window.gestureTimes.length");
         Check(moves == 11, $"Expected one initial drag, one zoom and nine capture drags, not {moves} movements.");
-        Console.WriteLine("PASS: Nine generated KAPs cover and align with gesture drift, using eleven movements.");
+        var times = await page.EvaluateAsync<double[]>("window.gestureTimes");
+        for (var index = 1; index < times.Length; index++)
+            Check(times[index] - times[index - 1] >= 2000, "The faster capture must retain the two-second movement gap.");
+        Check(timer.Elapsed < TimeSpan.FromSeconds(45),
+            $"Nine-chart capture must improve on the previous fifty-second minimum; took {timer.Elapsed.TotalSeconds:F1} seconds.");
+        Console.WriteLine($"PASS: Nine generated KAPs cover and align with gesture drift, using eleven movements in {timer.Elapsed.TotalSeconds:F1} seconds.");
     }
     else if (args.Contains("--one-capture"))
     {
@@ -252,8 +259,8 @@ try
         var times = await page.EvaluateAsync<double[]>("window.gestureTimes");
         Check(times.Length >= 2, "The capture must perform multiple map movements.");
         for (var index = 1; index < times.Length; index++)
-            Check(times[index] - times[index - 1] >= 5000, "Map movements must be at least five seconds apart.");
-        Console.WriteLine("PASS: Completed capture with at least five seconds between map movements.");
+            Check(times[index] - times[index - 1] >= 2000, "Map movements must be at least two seconds apart.");
+        Console.WriteLine("PASS: Completed capture with at least two seconds between map movements.");
     }
     else if (args.Contains("--beyond-hundred"))
     {
